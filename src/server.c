@@ -1,0 +1,752 @@
+// BareSkies protocol core: connection state machine, play logic, multiplayer sync.
+// Transport-agnostic: see net.h. Rule: net_send() never calls back into the server,
+// so the shared packet buffer can't be clobbered mid-send.
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include "server.h"
+#include "config.h"
+#include "net.h"
+#include "mcbuf.h"
+#include "world.h"
+#include "chunk.h"
+#include "gen_data.h"
+
+// ---------------- packet ids (1.21.8) ----------------
+// clientbound
+#define S_STATUS_RESPONSE     0x00
+#define S_PONG                0x01
+#define S_LOGIN_DISCONNECT    0x00
+#define S_LOGIN_SUCCESS       0x02
+#define S_CFG_PLUGIN          0x01
+#define S_CFG_FINISH          0x03
+#define S_CFG_FEATURES        0x0C
+#define S_ADD_ENTITY          0x01
+#define S_ANIMATE             0x02
+#define S_BLOCK_ACK           0x04
+#define S_BLOCK_UPDATE        0x08
+#define S_DISCONNECT          0x1C
+#define S_ENTITY_POS_SYNC     0x1F
+#define S_FORGET_CHUNK        0x21
+#define S_GAME_EVENT          0x22
+#define S_KEEP_ALIVE          0x26
+#define S_LOGIN               0x2B
+#define S_MOVE_ENTITY_POSROT  0x2F
+#define S_PLAYER_ABILITIES    0x39
+#define S_PLAYER_INFO_REMOVE  0x3E
+#define S_PLAYER_INFO_UPDATE  0x3F
+#define S_PLAYER_POSITION     0x41
+#define S_REMOVE_ENTITIES     0x46
+#define S_ROTATE_HEAD         0x4C
+#define S_SET_CENTER_CHUNK    0x57
+#define S_SPAWN_POSITION      0x5A
+#define S_SET_HEALTH          0x61
+#define S_SET_TIME            0x6A
+#define S_SYSTEM_CHAT         0x72
+// serverbound
+#define C_CFG_CLIENT_INFO     0x00
+#define C_CFG_FINISH_ACK      0x03
+#define C_CFG_KNOWN_PACKS     0x07
+#define C_ACCEPT_TELEPORT     0x00
+#define C_CHAT_COMMAND        0x06
+#define C_CHAT                0x08
+#define C_KEEP_ALIVE          0x1B
+#define C_MOVE_POS            0x1D
+#define C_MOVE_POS_ROT        0x1E
+#define C_MOVE_ROT            0x1F
+#define C_MOVE_STATUS         0x20
+#define C_PLAYER_ACTION       0x28
+#define C_SET_CARRIED_ITEM    0x34
+#define C_SET_CREATIVE_SLOT   0x37
+#define C_SWING               0x3C
+#define C_USE_ITEM_ON         0x3F
+
+enum { ST_HANDSHAKE, ST_STATUS, ST_LOGIN, ST_CONFIG, ST_PLAY };
+
+#define WIN       (2 * VIEW_RADIUS + 1)
+#define WIN_CELLS (WIN * WIN)
+
+typedef struct {
+    bool     used;
+    bool     closing;
+    uint8_t  state;
+    int      rlen;
+    uint8_t  rbuf[RECV_BUF_SIZE];
+
+    char     name[17];
+    uint8_t  uuid[16];
+    int32_t  eid;
+    bool     in_world;
+    uint8_t  gamemode;
+
+    double   x, y, z;
+    float    yaw, pitch;
+    bool     on_ground;
+    double   bx, by, bz;         // last position broadcast to others
+    float    byaw, bpitch;
+
+    int32_t  ccx, ccz;           // centre of the chunk window the client has
+    uint8_t  sent[(WIN_CELLS + 7) / 8];
+
+    uint32_t last_rx, last_ka;
+    int64_t  ka_id;
+    int32_t  tp_id;
+
+    uint16_t hotbar[9];
+    uint8_t  held;
+} conn_t;
+
+static conn_t   s_conn[MAX_CONNS];
+static int32_t  s_next_eid = 1;
+static uint32_t s_tick;
+static int64_t  s_world_age;
+
+// Chunk offsets sorted nearest-first, for streaming.
+static int8_t   s_spiral[WIN_CELLS][2];
+
+// ---------------- packet building ----------------
+static uint8_t s_pkt[PKT_BUF_SIZE];
+static wbuf_t  s_w;
+
+static wbuf_t *pk(int id) {
+    wb_init(&s_w, s_pkt + 5, PKT_BUF_SIZE - 5);
+    wb_varint(&s_w, id);
+    return &s_w;
+}
+
+static bool pk_frame(const uint8_t **out, int *len) {
+    if (s_w.overflow) { LOG("packet overflow (id buffer %d)\n", s_w.len); return false; }
+    int vs = varint_size(s_w.len);
+    uint8_t *start = s_pkt + 5 - vs;
+    varint_put(start, s_w.len);
+    *out = start;
+    *len = s_w.len + vs;
+    return true;
+}
+
+static void pk_send(int c) {
+    const uint8_t *p; int n;
+    if (!s_conn[c].used || s_conn[c].closing) return;
+    if (pk_frame(&p, &n) && !net_send(c, p, n)) s_conn[c].closing = true;
+}
+
+// Send to every in-world player except `except` (-1 for all).
+static void pk_broadcast(int except) {
+    const uint8_t *p; int n;
+    if (!pk_frame(&p, &n)) return;
+    for (int i = 0; i < MAX_CONNS; i++) {
+        conn_t *o = &s_conn[i];
+        if (i == except || !o->used || o->closing || !o->in_world) continue;
+        if (!net_send(i, p, n)) o->closing = true;
+    }
+}
+
+static void send_raw(int c, const uint8_t *data, int len) {
+    if (!s_conn[c].used || s_conn[c].closing) return;
+    if (!net_send(c, data, len)) s_conn[c].closing = true;
+}
+
+static inline uint8_t angle_byte(float deg) {
+    return (uint8_t)(int)floorf(deg * 256.0f / 360.0f);
+}
+
+// ---------------- helpers ----------------
+static int players_online(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_CONNS; i++) if (s_conn[i].used && s_conn[i].in_world) n++;
+    return n;
+}
+
+static void system_chat(int c, const char *msg) {
+    wbuf_t *w = pk(S_SYSTEM_CHAT);
+    wb_text(w, msg);
+    wb_bool(w, false);
+    if (c < 0) pk_broadcast(-1); else pk_send(c);
+}
+
+static void kick(int c, const char *msg) {
+    conn_t *p = &s_conn[c];
+    if (p->state == ST_LOGIN) {
+        char json[160];
+        snprintf(json, sizeof(json), "{\"text\":\"%s\"}", msg);
+        wb_string(pk(S_LOGIN_DISCONNECT), json);
+        pk_send(c);
+    } else if (p->state == ST_PLAY) {
+        wb_text(pk(S_DISCONNECT), msg);
+        pk_send(c);
+    }
+    net_flush(c);
+    p->closing = true;
+}
+
+static void build_spiral(void) {
+    int n = 0;
+    for (int ring = 0; ring <= VIEW_RADIUS; ring++)
+        for (int dz = -ring; dz <= ring; dz++)
+            for (int dx = -ring; dx <= ring; dx++)
+                if ((dx < 0 ? -dx : dx) == ring || (dz < 0 ? -dz : dz) == ring) {
+                    s_spiral[n][0] = (int8_t)dx; s_spiral[n][1] = (int8_t)dz; n++;
+                }
+}
+
+static inline int win_idx(int dx, int dz) { return (dz + VIEW_RADIUS) * WIN + (dx + VIEW_RADIUS); }
+static inline bool win_get(const conn_t *p, int i) { return (p->sent[i >> 3] >> (i & 7)) & 1; }
+static inline void win_set(conn_t *p, int i) { p->sent[i >> 3] |= (uint8_t)(1 << (i & 7)); }
+
+static int32_t floor_chunk(double v) { return (int32_t)floor(v) >> 4; }
+
+// ---------------- chunk window ----------------
+static void recenter(int c, int32_t ncx, int32_t ncz) {
+    conn_t *p = &s_conn[c];
+    if (ncx == p->ccx && ncz == p->ccz) return;
+    uint8_t ns[sizeof(p->sent)];
+    memset(ns, 0, sizeof(ns));
+    for (int dz = -VIEW_RADIUS; dz <= VIEW_RADIUS; dz++) {
+        for (int dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+            int i = win_idx(dx, dz);
+            if (!win_get(p, i)) continue;
+            int32_t wx = p->ccx + dx, wz = p->ccz + dz;
+            int ndx = wx - ncx, ndz = wz - ncz;
+            if (ndx >= -VIEW_RADIUS && ndx <= VIEW_RADIUS && ndz >= -VIEW_RADIUS && ndz <= VIEW_RADIUS) {
+                int j = win_idx(ndx, ndz);
+                ns[j >> 3] |= (uint8_t)(1 << (j & 7));
+            } else {
+                wbuf_t *w = pk(S_FORGET_CHUNK);
+                wb_i32(w, wz);
+                wb_i32(w, wx);
+                pk_send(c);
+            }
+        }
+    }
+    memcpy(p->sent, ns, sizeof(ns));
+    p->ccx = ncx; p->ccz = ncz;
+    wbuf_t *w = pk(S_SET_CENTER_CHUNK);
+    wb_varint(w, ncx);
+    wb_varint(w, ncz);
+    pk_send(c);
+}
+
+static void stream_chunks(int c, int budget) {
+    conn_t *p = &s_conn[c];
+    for (int k = 0; k < WIN_CELLS && budget > 0; k++) {
+        int dx = s_spiral[k][0], dz = s_spiral[k][1];
+        int i = win_idx(dx, dz);
+        if (win_get(p, i)) continue;
+        if (!chunk_send(c, p->ccx + dx, p->ccz + dz)) { p->closing = true; return; }
+        win_set(p, i);
+        budget--;
+    }
+}
+
+// ---------------- player visibility ----------------
+static void write_player_info_add(wbuf_t *w, const conn_t *o) {
+    wb_bytes(w, o->uuid, 16);
+    wb_string(w, o->name);
+    wb_varint(w, 0);               // properties
+    wb_varint(w, o->gamemode);
+    wb_bool(w, true);              // listed
+    wb_varint(w, 0);               // latency
+}
+
+static void send_spawn_entity(int to, const conn_t *o) {
+    wbuf_t *w = pk(S_ADD_ENTITY);
+    wb_varint(w, o->eid);
+    wb_bytes(w, o->uuid, 16);
+    wb_varint(w, MC_ENTITY_PLAYER);
+    wb_f64(w, o->x); wb_f64(w, o->y); wb_f64(w, o->z);
+    wb_u8(w, angle_byte(o->pitch));
+    wb_u8(w, angle_byte(o->yaw));
+    wb_u8(w, angle_byte(o->yaw));
+    wb_varint(w, 0);
+    wb_u16(w, 0); wb_u16(w, 0); wb_u16(w, 0);
+    if (to < 0) pk_broadcast((int)(o - s_conn)); else pk_send(to);
+}
+
+static void teleport(int c, double x, double y, double z, float yaw, float pitch) {
+    conn_t *p = &s_conn[c];
+    p->x = x; p->y = y; p->z = z; p->yaw = yaw; p->pitch = pitch;
+    wbuf_t *w = pk(S_PLAYER_POSITION);
+    wb_varint(w, ++p->tp_id);
+    wb_f64(w, x); wb_f64(w, y); wb_f64(w, z);
+    wb_f64(w, 0); wb_f64(w, 0); wb_f64(w, 0);
+    wb_f32(w, yaw); wb_f32(w, pitch);
+    wb_i32(w, 0);                  // flags: all absolute
+    pk_send(c);
+}
+
+static void join_world(int c) {
+    conn_t *p = &s_conn[c];
+    p->eid = s_next_eid++;
+    p->gamemode = 1;   // creative: building sandbox phase
+    p->x = g_world.spawn_x + 0.5; p->y = g_world.spawn_y; p->z = g_world.spawn_z + 0.5;
+    p->yaw = 0; p->pitch = 0;
+    p->bx = p->x; p->by = p->y; p->bz = p->z;
+
+    wbuf_t *w = pk(S_LOGIN);
+    wb_i32(w, p->eid);
+    wb_bool(w, false);                  // hardcore
+    wb_varint(w, 1);
+    wb_string(w, "minecraft:overworld");
+    wb_varint(w, MAX_PLAYERS);
+    wb_varint(w, VIEW_RADIUS);
+    wb_varint(w, VIEW_RADIUS);          // simulation distance
+    wb_bool(w, false);                  // reduced debug info
+    wb_bool(w, true);                   // respawn screen
+    wb_bool(w, false);                  // limited crafting
+    wb_varint(w, 0);                    // dimension type id (only one sent)
+    wb_string(w, "minecraft:overworld");
+    wb_i64(w, (int64_t)g_world.seed);   // hashed seed (only used for biome noise)
+    wb_u8(w, p->gamemode);
+    wb_u8(w, 0xFF);                     // previous gamemode: none
+    wb_bool(w, false);                  // debug
+    wb_bool(w, false);                  // flat
+    wb_bool(w, false);                  // death location
+    wb_varint(w, 0);                    // portal cooldown
+    wb_varint(w, 63);                   // sea level
+    wb_bool(w, false);                  // enforces secure chat
+    pk_send(c);
+
+    w = pk(S_PLAYER_ABILITIES);
+    wb_u8(w, p->gamemode == 1 ? 0x0D : 0x00);   // invulnerable | may fly | instabuild
+    wb_f32(w, 0.05f);
+    wb_f32(w, 0.1f);
+    pk_send(c);
+
+    w = pk(S_SET_HEALTH);
+    wb_f32(w, 20.0f);
+    wb_varint(w, 20);
+    wb_f32(w, 5.0f);
+    pk_send(c);
+
+    w = pk(S_SPAWN_POSITION);
+    wb_position(w, g_world.spawn_x, g_world.spawn_y, g_world.spawn_z);
+    wb_f32(w, 0);
+    pk_send(c);
+
+    w = pk(S_SET_TIME);
+    wb_i64(w, s_world_age);
+    wb_i64(w, 1000 + s_world_age);
+    wb_bool(w, true);
+    pk_send(c);
+
+    w = pk(S_GAME_EVENT);
+    wb_u8(w, 13);                       // start waiting for level chunks
+    wb_f32(w, 0);
+    pk_send(c);
+
+    // Chunk window: centre + the 3x3 around the player first, so the client can spawn.
+    p->ccx = floor_chunk(p->x); p->ccz = floor_chunk(p->z);
+    memset(p->sent, 0, sizeof(p->sent));
+    w = pk(S_SET_CENTER_CHUNK);
+    wb_varint(w, p->ccx); wb_varint(w, p->ccz);
+    pk_send(c);
+    stream_chunks(c, 9);
+
+    teleport(c, p->x, p->y, p->z, p->yaw, p->pitch);
+
+    // Tab list: everyone (including self) to the new player; the new player to everyone else.
+    int n = 0;
+    for (int i = 0; i < MAX_CONNS; i++) if (s_conn[i].used && (s_conn[i].in_world || i == c)) n++;
+    w = pk(S_PLAYER_INFO_UPDATE);
+    wb_u8(w, 0x01 | 0x04 | 0x08 | 0x10);
+    wb_varint(w, n);
+    for (int i = 0; i < MAX_CONNS; i++)
+        if (s_conn[i].used && (s_conn[i].in_world || i == c)) write_player_info_add(w, &s_conn[i]);
+    pk_send(c);
+
+    w = pk(S_PLAYER_INFO_UPDATE);
+    wb_u8(w, 0x01 | 0x04 | 0x08 | 0x10);
+    wb_varint(w, 1);
+    write_player_info_add(w, p);
+    pk_broadcast(c);
+
+    for (int i = 0; i < MAX_CONNS; i++)
+        if (i != c && s_conn[i].used && s_conn[i].in_world) send_spawn_entity(c, &s_conn[i]);
+    p->in_world = true;
+    send_spawn_entity(-1, p);
+
+    char msg[96];
+    snprintf(msg, sizeof(msg), "\u00a7e%s joined the sky (%d online)", p->name, players_online());
+    system_chat(-1, msg);
+    system_chat(c, "\u00a7bWelcome to BareSkies! \u00a77Commands: /spawn /islands /seed");
+    LOG("[join] %s eid=%d slot=%d\n", p->name, (int)p->eid, c);
+}
+
+static void leave_world(int c) {
+    conn_t *p = &s_conn[c];
+    if (!p->in_world) return;
+    p->in_world = false;
+    wbuf_t *w = pk(S_REMOVE_ENTITIES);
+    wb_varint(w, 1); wb_varint(w, p->eid);
+    pk_broadcast(c);
+    w = pk(S_PLAYER_INFO_REMOVE);
+    wb_varint(w, 1); wb_bytes(w, p->uuid, 16);
+    pk_broadcast(c);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "\u00a7e%s left the sky", p->name);
+    system_chat(-1, msg);
+    LOG("[leave] %s\n", p->name);
+}
+
+// ---------------- block interaction ----------------
+static uint16_t item_to_block(uint16_t item) {
+    int lo = 0, hi = GEN_ITEM_BLOCK_COUNT - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (GEN_ITEM_BLOCK[mid].item == item) return GEN_ITEM_BLOCK[mid].state;
+        if (GEN_ITEM_BLOCK[mid].item < item) lo = mid + 1; else hi = mid - 1;
+    }
+    return 0;
+}
+
+static bool replaceable(uint16_t s) {
+    return s == B_AIR || s == B_SHORT_GRASS || s == B_FERN || s == B_SNOW_LAYER ||
+           s == B_DEAD_BUSH || s == B_WATER;
+}
+
+static void block_update_all(int32_t x, int32_t y, int32_t z, uint16_t state) {
+    wbuf_t *w = pk(S_BLOCK_UPDATE);
+    wb_position(w, x, y, z);
+    wb_varint(w, state);
+    pk_broadcast(-1);
+}
+
+static void ack_block(int c, int32_t seq) {
+    wb_varint(pk(S_BLOCK_ACK), seq);
+    pk_send(c);
+}
+
+static void set_block(int c, int32_t x, int32_t y, int32_t z, uint16_t state) {
+    if (!world_set_block(x, y, z, state)) {
+        system_chat(c, "\u00a7cThe sky can't hold any more changes (edit table full).");
+        block_update_all(x, y, z, world_get_block(x, y, z));
+        return;
+    }
+    block_update_all(x, y, z, state);
+}
+
+// ---------------- commands ----------------
+static void handle_command(int c, const char *cmd) {
+    conn_t *p = &s_conn[c];
+    char buf[160];
+    if (!strcmp(cmd, "spawn")) {
+        teleport(c, g_world.spawn_x + 0.5, g_world.spawn_y, g_world.spawn_z + 0.5, p->yaw, p->pitch);
+    } else if (!strcmp(cmd, "seed")) {
+        snprintf(buf, sizeof(buf), "\u00a77Seed: \u00a7f%lu", (unsigned long)g_world.seed);
+        system_chat(c, buf);
+    } else if (!strcmp(cmd, "islands")) {
+        static const char *bn[] = { "meadow", "forest", "desert", "snowy", "cherry" };
+        for (int i = 0; i < g_world.island_count; i++) {
+            const island_t *is = &g_world.islands[i];
+            snprintf(buf, sizeof(buf), "\u00a77#%d \u00a7f%s \u00a77at %d %d %d (r=%d)", i,
+                     bn[is->biome % 5], is->x, is->top + 1, is->z, is->r);
+            system_chat(c, buf);
+        }
+    } else if (!strncmp(cmd, "island ", 7)) {
+        int i = 0;
+        if (sscanf(cmd + 7, "%d", &i) == 1 && i >= 0 && i < g_world.island_count) {
+            const island_t *is = &g_world.islands[i];
+            teleport(c, is->x + 0.5, is->top + 12, is->z + 0.5, p->yaw, p->pitch);
+        } else system_chat(c, "\u00a7cUsage: /island <number>");
+    } else {
+        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed");
+    }
+}
+
+// ---------------- packet handlers ----------------
+static void send_status(int c) {
+    char json[256];
+    snprintf(json, sizeof(json),
+             "{\"version\":{\"name\":\"%s\",\"protocol\":%d},"
+             "\"players\":{\"max\":%d,\"online\":%d},"
+             "\"description\":{\"text\":\"%s\"},\"enforcesSecureChat\":false}",
+             MC_VERSION_NAME, MC_PROTOCOL_VERSION, MAX_PLAYERS, players_online(), MC_MOTD);
+    wb_string(pk(S_STATUS_RESPONSE), json);
+    pk_send(c);
+}
+
+static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
+    conn_t *p = &s_conn[c];
+    if (has_pos) { p->x = rb_f64(r); p->y = rb_f64(r); p->z = rb_f64(r); }
+    if (has_rot) { p->yaw = rb_f32(r); p->pitch = rb_f32(r); }
+    p->on_ground = rb_u8(r) & 1;
+    if (r->err) return;
+    if (p->y < VOID_Y) {
+        system_chat(c, "\u00a77You fell through the clouds...");
+        teleport(c, g_world.spawn_x + 0.5, g_world.spawn_y, g_world.spawn_z + 0.5, p->yaw, p->pitch);
+    }
+    recenter(c, floor_chunk(p->x), floor_chunk(p->z));
+}
+
+static void handle_play(int c, int id, rbuf_t *r) {
+    conn_t *p = &s_conn[c];
+    switch (id) {
+    case C_ACCEPT_TELEPORT: break;
+    case C_KEEP_ALIVE: break;               // last_rx already updated
+    case C_MOVE_POS:     on_move(c, true, false, r); break;
+    case C_MOVE_POS_ROT: on_move(c, true, true, r); break;
+    case C_MOVE_ROT:     on_move(c, false, true, r); break;
+    case C_MOVE_STATUS:  on_move(c, false, false, r); break;
+    case C_CHAT: {
+        char msg[257];
+        rb_string(r, msg, sizeof(msg));
+        char line[300];
+        snprintf(line, sizeof(line), "<%s> %s", p->name, msg);
+        system_chat(-1, line);
+        LOG("[chat] %s\n", line);
+        break;
+    }
+    case C_CHAT_COMMAND: {
+        char cmd[257];
+        rb_string(r, cmd, sizeof(cmd));
+        handle_command(c, cmd);
+        break;
+    }
+    case C_PLAYER_ACTION: {
+        int32_t status = rb_varint(r), x, y, z;
+        rb_position(r, &x, &y, &z);
+        rb_u8(r);                           // face
+        int32_t seq = rb_varint(r);
+        if (r->err) break;
+        bool breaks = (status == 0 && p->gamemode == 1) || status == 2;
+        if (breaks) set_block(c, x, y, z, B_AIR);
+        if (status <= 2) ack_block(c, seq);
+        break;
+    }
+    case C_USE_ITEM_ON: {
+        int32_t hand = rb_varint(r), x, y, z;
+        rb_position(r, &x, &y, &z);
+        int32_t face = rb_varint(r);
+        rb_f32(r); rb_f32(r); rb_f32(r);
+        rb_bool(r); rb_bool(r);
+        int32_t seq = rb_varint(r);
+        if (r->err) break;
+        uint16_t state = hand == 0 ? item_to_block(p->hotbar[p->held]) : 0;
+        if (state) {
+            if (!replaceable(world_get_block(x, y, z))) {
+                static const int8_t off[6][3] = { {0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0} };
+                if (face >= 0 && face < 6) { x += off[face][0]; y += off[face][1]; z += off[face][2]; }
+            }
+            if (y >= WORLD_MIN_Y && y < WORLD_MIN_Y + WORLD_HEIGHT && replaceable(world_get_block(x, y, z)))
+                set_block(c, x, y, z, state);
+        }
+        ack_block(c, seq);
+        break;
+    }
+    case C_SET_CARRIED_ITEM: {
+        int s = (int16_t)rb_u16(r);
+        if (!r->err && s >= 0 && s < 9) p->held = (uint8_t)s;
+        break;
+    }
+    case C_SET_CREATIVE_SLOT: {
+        int slot = (int16_t)rb_u16(r);
+        int32_t count = rb_varint(r);
+        int32_t item = count > 0 ? rb_varint(r) : 0;
+        if (!r->err && slot >= 36 && slot <= 44) p->hotbar[slot - 36] = (uint16_t)item;
+        break;
+    }
+    case C_SWING: {
+        wbuf_t *w = pk(S_ANIMATE);
+        wb_varint(w, p->eid);
+        wb_u8(w, rb_varint(r) == 1 ? 3 : 0);
+        pk_broadcast(c);
+        break;
+    }
+    default: break;
+    }
+}
+
+static void handle_packet(int c, int id, rbuf_t *r) {
+    conn_t *p = &s_conn[c];
+    switch (p->state) {
+    case ST_HANDSHAKE:
+        if (id == 0x00) {
+            int32_t proto = rb_varint(r);
+            char addr[256];
+            rb_string(r, addr, sizeof(addr));
+            rb_u16(r);
+            int32_t intent = rb_varint(r);
+            if (r->err) { p->closing = true; break; }
+            p->state = intent == 1 ? ST_STATUS : ST_LOGIN;
+            if (p->state == ST_LOGIN && proto != MC_PROTOCOL_VERSION) {
+                kick(c, "BareSkies needs Minecraft " MC_VERSION_NAME);
+            }
+        }
+        break;
+    case ST_STATUS:
+        if (id == 0x00) send_status(c);
+        else if (id == 0x01) {
+            int64_t v = rb_i64(r);
+            wb_i64(pk(S_PONG), v);
+            pk_send(c);
+            net_flush(c);
+            p->closing = true;
+        }
+        break;
+    case ST_LOGIN:
+        if (id == 0x00) {
+            rb_string(r, p->name, sizeof(p->name));
+            rb_bytes(r, p->uuid, 16);
+            if (r->err) { p->closing = true; break; }
+            if (players_online() >= MAX_PLAYERS) { kick(c, "The sky is full, try again later"); break; }
+            for (int i = 0; i < MAX_CONNS; i++)
+                if (i != c && s_conn[i].used && s_conn[i].in_world && !strcmp(s_conn[i].name, p->name)) {
+                    kick(c, "You are already in the sky"); return;
+                }
+            wbuf_t *w = pk(S_LOGIN_SUCCESS);
+            wb_bytes(w, p->uuid, 16);
+            wb_string(w, p->name);
+            wb_varint(w, 0);
+            pk_send(c);
+        } else if (id == 0x03) {            // login acknowledged
+            p->state = ST_CONFIG;
+            send_raw(c, GEN_KNOWN_PACKS, sizeof(GEN_KNOWN_PACKS));
+            wbuf_t *w = pk(S_CFG_PLUGIN);
+            wb_string(w, "minecraft:brand");
+            wb_string(w, MC_BRAND);
+            pk_send(c);
+            w = pk(S_CFG_FEATURES);
+            wb_varint(w, 1);
+            wb_string(w, "minecraft:vanilla");
+            pk_send(c);
+        }
+        break;
+    case ST_CONFIG:
+        if (id == C_CFG_KNOWN_PACKS) {
+            send_raw(c, GEN_REGISTRIES, sizeof(GEN_REGISTRIES));
+            send_raw(c, GEN_TAGS, sizeof(GEN_TAGS));
+            pk(S_CFG_FINISH);
+            pk_send(c);
+        } else if (id == C_CFG_FINISH_ACK) {
+            p->state = ST_PLAY;
+            p->last_ka = net_millis();
+            join_world(c);
+        }
+        break;
+    case ST_PLAY:
+        handle_play(c, id, r);
+        break;
+    }
+}
+
+// ---------------- transport callbacks ----------------
+void server_on_open(int c) {
+    conn_t *p = &s_conn[c];
+    memset(p, 0, sizeof(*p));
+    p->used = true;
+    p->state = ST_HANDSHAKE;
+    p->last_rx = net_millis();
+}
+
+void server_on_close(int c) {
+    conn_t *p = &s_conn[c];
+    if (!p->used) return;
+    leave_world(c);
+    p->used = false;
+}
+
+void server_on_data(int c, const uint8_t *data, int len) {
+    conn_t *p = &s_conn[c];
+    if (!p->used || p->closing) return;
+    p->last_rx = net_millis();
+    while (len > 0) {
+        int space = RECV_BUF_SIZE - p->rlen;
+        int n = len < space ? len : space;
+        memcpy(p->rbuf + p->rlen, data, (size_t)n);
+        p->rlen += n; data += n; len -= n;
+
+        int off = 0;
+        while (off < p->rlen && !p->closing) {
+            int32_t plen;
+            int h = varint_try_decode(p->rbuf + off, p->rlen - off, &plen);
+            if (h < 0 || plen < 0 || plen > RECV_BUF_SIZE - 5) { LOG("bad packet length\n"); p->closing = true; break; }
+            if (h == 0 || off + h + plen > p->rlen) break;      // incomplete
+            rbuf_t r;
+            rb_init(&r, p->rbuf + off + h, plen);
+            int32_t id = rb_varint(&r);
+            if (!r.err) handle_packet(c, id, &r);
+            off += h + plen;
+        }
+        if (off > 0) {
+            memmove(p->rbuf, p->rbuf + off, (size_t)(p->rlen - off));
+            p->rlen -= off;
+        }
+        if (p->rlen == RECV_BUF_SIZE) { LOG("recv buffer full\n"); p->closing = true; }
+        if (p->closing) return;
+    }
+}
+
+// ---------------- tick ----------------
+static void sync_movement(int c) {
+    conn_t *p = &s_conn[c];
+    double dx = p->x - p->bx, dy = p->y - p->by, dz = p->z - p->bz;
+    bool moved = dx != 0 || dy != 0 || dz != 0;
+    bool turned = p->yaw != p->byaw || p->pitch != p->bpitch;
+    if (!moved && !turned) return;
+    wbuf_t *w;
+    if (fabs(dx) < 7.9 && fabs(dy) < 7.9 && fabs(dz) < 7.9) {
+        w = pk(S_MOVE_ENTITY_POSROT);
+        wb_varint(w, p->eid);
+        wb_u16(w, (uint16_t)(int16_t)(lround(p->x * 4096) - lround(p->bx * 4096)));
+        wb_u16(w, (uint16_t)(int16_t)(lround(p->y * 4096) - lround(p->by * 4096)));
+        wb_u16(w, (uint16_t)(int16_t)(lround(p->z * 4096) - lround(p->bz * 4096)));
+        wb_u8(w, angle_byte(p->yaw));
+        wb_u8(w, angle_byte(p->pitch));
+        wb_bool(w, p->on_ground);
+    } else {
+        w = pk(S_ENTITY_POS_SYNC);
+        wb_varint(w, p->eid);
+        wb_f64(w, p->x); wb_f64(w, p->y); wb_f64(w, p->z);
+        wb_f64(w, 0); wb_f64(w, 0); wb_f64(w, 0);
+        wb_f32(w, p->yaw); wb_f32(w, p->pitch);
+        wb_bool(w, p->on_ground);
+    }
+    pk_broadcast(c);
+    if (turned) {
+        w = pk(S_ROTATE_HEAD);
+        wb_varint(w, p->eid);
+        wb_u8(w, angle_byte(p->yaw));
+        pk_broadcast(c);
+    }
+    // Keep sub-unit precision consistent with what clients reconstructed.
+    p->bx = lround(p->x * 4096) / 4096.0;
+    p->by = lround(p->y * 4096) / 4096.0;
+    p->bz = lround(p->z * 4096) / 4096.0;
+    p->byaw = p->yaw; p->bpitch = p->pitch;
+}
+
+void server_init(void) {
+    memset(s_conn, 0, sizeof(s_conn));
+    build_spiral();
+    world_init(WORLD_SEED);
+    LOG("[BareSkies] world seed %lu: %d islands, spawn %ld %ld %ld\n",
+        (unsigned long)g_world.seed, g_world.island_count,
+        (long)g_world.spawn_x, (long)g_world.spawn_y, (long)g_world.spawn_z);
+}
+
+void server_tick(void) {
+    uint32_t now = net_millis();
+    s_tick++;
+    s_world_age++;
+    for (int c = 0; c < MAX_CONNS; c++) {
+        conn_t *p = &s_conn[c];
+        if (!p->used) continue;
+        if (!p->closing && now - p->last_rx > TIMEOUT_MS) { LOG("timeout slot %d\n", c); kick(c, "Timed out"); }
+        if (!p->closing && p->state == ST_PLAY && p->in_world) {
+            if (now - p->last_ka >= KEEPALIVE_MS) {
+                p->last_ka = now;
+                wb_i64(pk(S_KEEP_ALIVE), (int64_t)now);
+                pk_send(c);
+            }
+            sync_movement(c);
+            stream_chunks(c, CHUNKS_PER_TICK);
+        }
+        if (p->closing) {
+            net_flush(c);
+            net_close(c);
+            server_on_close(c);
+            continue;
+        }
+        net_flush(c);
+    }
+}

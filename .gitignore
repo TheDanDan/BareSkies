@@ -1,0 +1,8 @@
+build_pc/
+build_pico/
+build*/
+node_modules/
+tools/package-lock.json
+.backup/
+*.uf2
+world.bin

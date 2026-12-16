@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""
+Generate src/gen_data.c + include/gen_data.h from the vanilla data generator output.
+
+Usage:
+  java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports --server
+  python tools/gen_data.py <path/to/generated>
+
+The output is committed, so building BareSkies never needs Java or the server jar.
+Everything here ends up in flash (const), not RAM.
+"""
+import json, os, struct, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MC_VERSION = "1.21.8"
+
+# ---- World constants shared with C (keep in sync with config.h) ----
+WORLD_MIN_Y = 0
+WORLD_HEIGHT = 256
+CLOUD_HEIGHT = 84          # vanilla clouds render *below* the islands: the "sea of clouds"
+
+# Biomes we send, in registry order. Index == network biome id.
+BIOMES = ["plains", "forest", "desert", "snowy_plains", "cherry_grove"]
+
+# Internal block palette: name -> (C enum name, blockstate selector or None for default)
+BLOCKS = [
+    ("air", "B_AIR", None),
+    ("stone", "B_STONE", None),
+    ("grass_block", "B_GRASS", None),
+    ("grass_block", "B_GRASS_SNOWY", {"snowy": "true"}),
+    ("dirt", "B_DIRT", None),
+    ("coarse_dirt", "B_COARSE_DIRT", None),
+    ("cobblestone", "B_COBBLESTONE", None),
+    ("mossy_cobblestone", "B_MOSSY_COBBLESTONE", None),
+    ("andesite", "B_ANDESITE", None),
+    ("sand", "B_SAND", None),
+    ("sandstone", "B_SANDSTONE", None),
+    ("gravel", "B_GRAVEL", None),
+    ("clay", "B_CLAY", None),
+    ("coal_ore", "B_COAL_ORE", None),
+    ("iron_ore", "B_IRON_ORE", None),
+    ("copper_ore", "B_COPPER_ORE", None),
+    ("gold_ore", "B_GOLD_ORE", None),
+    ("diamond_ore", "B_DIAMOND_ORE", None),
+    ("oak_log", "B_OAK_LOG", None),
+    ("oak_leaves", "B_OAK_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    ("birch_log", "B_BIRCH_LOG", None),
+    ("birch_leaves", "B_BIRCH_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    ("spruce_log", "B_SPRUCE_LOG", None),
+    ("spruce_leaves", "B_SPRUCE_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    ("cherry_log", "B_CHERRY_LOG", None),
+    ("cherry_leaves", "B_CHERRY_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    ("short_grass", "B_SHORT_GRASS", None),
+    ("fern", "B_FERN", None),
+    ("dandelion", "B_DANDELION", None),
+    ("poppy", "B_POPPY", None),
+    ("cornflower", "B_CORNFLOWER", None),
+    ("azure_bluet", "B_AZURE_BLUET", None),
+    ("pink_petals", "B_PINK_PETALS", None),
+    ("cactus", "B_CACTUS", None),
+    ("dead_bush", "B_DEAD_BUSH", None),
+    ("snow", "B_SNOW_LAYER", None),
+    ("snow_block", "B_SNOW_BLOCK", None),
+    ("ice", "B_ICE", None),
+    ("packed_ice", "B_PACKED_ICE", None),
+    ("water", "B_WATER", None),
+    ("glowstone", "B_GLOWSTONE", None),
+    ("amethyst_block", "B_AMETHYST", None),
+    ("bedrock", "B_BEDROCK", None),
+]
+
+# Mob variant registries: the client only needs one valid entry each.
+VARIANT_REGISTRIES = ["cat_variant", "chicken_variant", "cow_variant", "frog_variant",
+                      "painting_variant", "pig_variant", "wolf_sound_variant", "wolf_variant"]
+
+
+# ---------------- protocol encoders ----------------
+def varint(v):
+    v &= 0xFFFFFFFF
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def mcstr(s):
+    b = s.encode("utf-8")
+    return varint(len(b)) + b
+
+
+def packet(pid, payload):
+    body = varint(pid) + payload
+    return varint(len(body)) + body
+
+
+# ---------------- network NBT (nameless root compound) ----------------
+TAG_END, TAG_BYTE, TAG_INT, TAG_LONG, TAG_FLOAT, TAG_DOUBLE, TAG_STRING, TAG_COMPOUND = 0, 1, 3, 4, 5, 6, 8, 10
+
+
+def nbt_str(s):
+    b = s.encode("utf-8")
+    return struct.pack(">H", len(b)) + b
+
+
+def nbt_compound_body(fields):
+    """fields: list of (name, tag, value)"""
+    out = bytearray()
+    for name, tag, val in fields:
+        out.append(tag)
+        out += nbt_str(name)
+        if tag == TAG_BYTE:
+            out += struct.pack(">b", int(val))
+        elif tag == TAG_INT:
+            out += struct.pack(">i", val)
+        elif tag == TAG_LONG:
+            out += struct.pack(">q", val)
+        elif tag == TAG_FLOAT:
+            out += struct.pack(">f", val)
+        elif tag == TAG_DOUBLE:
+            out += struct.pack(">d", val)
+        elif tag == TAG_STRING:
+            out += nbt_str(val)
+        elif tag == TAG_COMPOUND:
+            out += nbt_compound_body(val)
+        else:
+            raise ValueError(tag)
+    out.append(TAG_END)
+    return bytes(out)
+
+
+def nbt_root(fields):
+    return bytes([TAG_COMPOUND]) + nbt_compound_body(fields)
+
+
+def dimension_type_nbt(src):
+    d = dict(src)
+    d["min_y"] = WORLD_MIN_Y
+    d["height"] = WORLD_HEIGHT
+    d["logical_height"] = WORLD_HEIGHT
+    d["cloud_height"] = CLOUD_HEIGHT
+    msl = d["monster_spawn_light_level"]
+    f = [
+        ("ambient_light", TAG_FLOAT, d["ambient_light"]),
+        ("bed_works", TAG_BYTE, d["bed_works"]),
+        ("cloud_height", TAG_INT, d["cloud_height"]),
+        ("coordinate_scale", TAG_DOUBLE, d["coordinate_scale"]),
+        ("effects", TAG_STRING, d["effects"]),
+        ("has_ceiling", TAG_BYTE, d["has_ceiling"]),
+        ("has_raids", TAG_BYTE, d["has_raids"]),
+        ("has_skylight", TAG_BYTE, d["has_skylight"]),
+        ("height", TAG_INT, d["height"]),
+        ("infiniburn", TAG_STRING, d["infiniburn"]),
+        ("logical_height", TAG_INT, d["logical_height"]),
+        ("min_y", TAG_INT, d["min_y"]),
+        ("monster_spawn_block_light_limit", TAG_INT, d["monster_spawn_block_light_limit"]),
+        ("monster_spawn_light_level", TAG_COMPOUND, [
+            ("type", TAG_STRING, msl["type"]),
+            ("max_inclusive", TAG_INT, msl["max_inclusive"]),
+            ("min_inclusive", TAG_INT, msl["min_inclusive"]),
+        ]),
+        ("natural", TAG_BYTE, d["natural"]),
+        ("piglin_safe", TAG_BYTE, d["piglin_safe"]),
+        ("respawn_anchor_works", TAG_BYTE, d["respawn_anchor_works"]),
+        ("ultrawarm", TAG_BYTE, d["ultrawarm"]),
+    ]
+    if "fixed_time" in d:
+        f.append(("fixed_time", TAG_LONG, d["fixed_time"]))
+    return nbt_root(f)
+
+
+# ---------------- helpers ----------------
+def list_registry(data_dir, reg):
+    base = os.path.join(data_dir, "minecraft", reg)
+    names = []
+    for dp, _, files in os.walk(base):
+        for fn in files:
+            if fn.endswith(".json"):
+                rel = os.path.relpath(os.path.join(dp, fn), base)[:-5].replace("\\", "/")
+                names.append(rel)
+    return sorted(names)
+
+
+def registry_packet(reg, entries):
+    """entries: list of (name, nbt_bytes_or_None)"""
+    p = mcstr("minecraft:" + reg) + varint(len(entries))
+    for name, data in entries:
+        p += mcstr("minecraft:" + name)
+        if data is None:
+            p += b"\x00"
+        else:
+            p += b"\x01" + data
+    return packet(0x07, p)
+
+
+def c_bytes(name, data):
+    lines = []
+    for i in range(0, len(data), 16):
+        lines.append("    " + ", ".join("0x%02x" % b for b in data[i:i + 16]) + ",")
+    return "const uint8_t %s[%d] = {\n%s\n};\n" % (name, len(data), "\n".join(lines))
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(1)
+    gen = sys.argv[1]
+    data_dir = os.path.join(gen, "data")
+    blocks = json.load(open(os.path.join(gen, "reports", "blocks.json")))
+    regs = json.load(open(os.path.join(gen, "reports", "registries.json")))
+
+    # ---- block states ----
+    def state_id(name, props):
+        e = blocks["minecraft:" + name]
+        for s in e["states"]:
+            if props is None and s.get("default"):
+                return s["id"]
+            if props is not None and all(s.get("properties", {}).get(k) == v for k, v in props.items()):
+                return s["id"]
+        raise KeyError(name, props)
+
+    block_rows = [(enum, name, state_id(name, props)) for name, enum, props in BLOCKS]
+    max_state = max(s["id"] for e in blocks.values() for s in e["states"])
+
+    # ---- registries for the configuration phase ----
+    reg_packets = b""
+    for reg in VARIANT_REGISTRIES:
+        names = list_registry(data_dir, reg)
+        pick = "temperate" if "temperate" in names else sorted(names, key=len)[0]
+        reg_packets += registry_packet(reg, [(pick, None)])
+    reg_packets += registry_packet("damage_type", [(n, None) for n in list_registry(data_dir, "damage_type")])
+    reg_packets += registry_packet("worldgen/biome", [(n, None) for n in BIOMES])
+    ow = json.load(open(os.path.join(data_dir, "minecraft", "dimension_type", "overworld.json")))
+    reg_packets += registry_packet("dimension_type", [("overworld", dimension_type_nbt(ow))])
+
+    # ---- tags (fluids + a few block tags so tools/physics behave) ----
+    fluid_ids = {k.split(":")[1]: v["protocol_id"] for k, v in regs["minecraft:fluid"]["entries"].items()}
+    block_reg = {k.split(":")[1]: v["protocol_id"] for k, v in regs["minecraft:block"]["entries"].items()}
+
+    def tagset(names):
+        return [block_reg[n] for n in names if n in block_reg]
+
+    tags = {
+        "fluid": {
+            "water": [fluid_ids["water"], fluid_ids["flowing_water"]],
+            "lava": [fluid_ids["lava"], fluid_ids["flowing_lava"]],
+        },
+        "block": {
+            "mineable/pickaxe": tagset(["stone", "cobblestone", "mossy_cobblestone", "andesite", "sandstone",
+                                        "coal_ore", "iron_ore", "copper_ore", "gold_ore", "diamond_ore",
+                                        "ice", "packed_ice", "glowstone", "amethyst_block", "furnace"]),
+            "mineable/shovel": tagset(["grass_block", "dirt", "coarse_dirt", "sand", "gravel", "clay",
+                                       "snow", "snow_block"]),
+            "mineable/axe": tagset(["oak_log", "birch_log", "spruce_log", "cherry_log", "oak_planks",
+                                    "crafting_table", "chest"]),
+            "mineable/hoe": tagset(["oak_leaves", "birch_leaves", "spruce_leaves", "cherry_leaves"]),
+            "leaves": tagset(["oak_leaves", "birch_leaves", "spruce_leaves", "cherry_leaves"]),
+            "logs": tagset(["oak_log", "birch_log", "spruce_log", "cherry_log"]),
+            "dirt": tagset(["grass_block", "dirt", "coarse_dirt"]),
+            "climbable": tagset(["ladder", "vine"]),
+        },
+    }
+    tp = varint(len(tags))
+    for reg, tl in tags.items():
+        tp += mcstr("minecraft:" + reg) + varint(len(tl))
+        for tname, ids in tl.items():
+            tp += mcstr("minecraft:" + tname) + varint(len(ids)) + b"".join(varint(i) for i in ids)
+    tags_packet = packet(0x0D, tp)
+
+    known_packs = packet(0x0E, varint(1) + mcstr("minecraft") + mcstr("core") + mcstr(MC_VERSION))
+
+    # ---- item -> block state (for placing blocks in creative) ----
+    items = regs["minecraft:item"]["entries"]
+    item_block = []
+    for iname, ie in items.items():
+        if iname in blocks:
+            sid = [s for s in blocks[iname]["states"] if s.get("default")][0]["id"]
+            if sid != 0:
+                item_block.append((ie["protocol_id"], sid))
+    item_block.sort()
+
+    player_type = regs["minecraft:entity_type"]["entries"]["minecraft:player"]["protocol_id"]
+
+    # ---- write header ----
+    hdr = [
+        "// AUTO-GENERATED by tools/gen_data.py from vanilla %s data. Do not edit." % MC_VERSION,
+        "#pragma once",
+        "#include <stdint.h>",
+        "",
+        "#define MC_MAX_STATE_ID %d" % max_state,
+        "#define MC_DIRECT_BPE %d   // bits per entry for direct block palettes" % max_state.bit_length(),
+        "#define MC_ENTITY_PLAYER %d" % player_type,
+        "#define MC_BIOME_COUNT %d" % len(BIOMES),
+        "",
+        "// Network biome ids (registry order)",
+    ]
+    for i, b in enumerate(BIOMES):
+        hdr.append("#define BIOME_%s %d" % (b.upper(), i))
+    hdr += ["", "// Block state ids (internal palette)"]
+    for enum, name, sid in block_rows:
+        hdr.append("#define %-22s %5d  // minecraft:%s" % (enum, sid, name))
+    hdr += [
+        "",
+        "// Pre-framed configuration packets (length-prefixed, ready to send)",
+        "extern const uint8_t GEN_KNOWN_PACKS[%d];" % len(known_packs),
+        "extern const uint8_t GEN_REGISTRIES[%d];" % len(reg_packets),
+        "extern const uint8_t GEN_TAGS[%d];" % len(tags_packet),
+        "",
+        "// Sorted (item id, block state) pairs",
+        "typedef struct { uint16_t item; uint16_t state; } item_block_t;",
+        "#define GEN_ITEM_BLOCK_COUNT %d" % len(item_block),
+        "extern const item_block_t GEN_ITEM_BLOCK[GEN_ITEM_BLOCK_COUNT];",
+        "",
+    ]
+    open(os.path.join(ROOT, "include", "gen_data.h"), "w", newline="\n").write("\n".join(hdr))
+
+    src = ["// AUTO-GENERATED by tools/gen_data.py. Do not edit.", '#include "gen_data.h"', ""]
+    src.append(c_bytes("GEN_KNOWN_PACKS", known_packs))
+    src.append(c_bytes("GEN_REGISTRIES", reg_packets))
+    src.append(c_bytes("GEN_TAGS", tags_packet))
+    src.append("const item_block_t GEN_ITEM_BLOCK[GEN_ITEM_BLOCK_COUNT] = {")
+    for i in range(0, len(item_block), 8):
+        src.append("    " + " ".join("{%d,%d}," % t for t in item_block[i:i + 8]))
+    src.append("};\n")
+    open(os.path.join(ROOT, "src", "gen_data.c"), "w", newline="\n").write("\n".join(src))
+    print("registries %d B, tags %d B, item->block %d entries, max state %d"
+          % (len(reg_packets), len(tags_packet), len(item_block), max_state))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,49 @@
+#pragma once
+
+// ============================================================
+// BareSkies — compile-time configuration
+// Targets:
+//   PLATFORM_PICO  — Raspberry Pi Pico / Pico W (RP2040, 264 KB SRAM).
+//                    Network transport: USB (bridge on host) or Wi-Fi (Pico W).
+//   PLATFORM_PC    — Desktop (Win32 / POSIX sockets), for fast iteration.
+// ============================================================
+
+// --- Network ---
+#define SERVER_PORT           25565
+#define MAX_PLAYERS           4       // simultaneous players in the world
+#define MAX_CONNS             (MAX_PLAYERS + 2) // + spare slots for status pings / logins
+#define RECV_BUF_SIZE         2048    // per-connection inbound packet buffer
+#define PKT_BUF_SIZE          4096    // shared outbound packet build buffer
+#define KEEPALIVE_MS          10000
+#define TIMEOUT_MS            30000
+
+// --- World ---
+// Must match tools/gen_data.py (dimension type is sent with these values).
+#define WORLD_MIN_Y           0
+#define WORLD_HEIGHT          256
+#define WORLD_SECTIONS        (WORLD_HEIGHT / 16)
+#define VIEW_RADIUS           4       // chunks sent around each player (square radius)
+#define WORLD_SEED            0xB5A11E5u
+#define WORLD_LIMIT           512     // |x|,|z| beyond this is empty sky (islands live inside)
+#define VOID_Y                -16     // falling below this teleports you back to spawn
+
+// --- Floating islands ---
+#define ISLAND_COUNT          12
+#define ISLAND_R_MIN          9       // radius in blocks (diameter 18..)
+#define ISLAND_R_MAX          26      // (..52)
+#define ISLAND_Y_MIN          100     // surface height range
+#define ISLAND_Y_MAX          150
+
+// --- Persistence ---
+#define MAX_BLOCK_CHANGES     2048    // player edits kept in RAM (6 bytes each)
+
+// --- Tick rate ---
+#define TICKS_PER_SECOND      20
+#define MS_PER_TICK           (1000 / TICKS_PER_SECOND)
+#define CHUNKS_PER_TICK       2       // per player, to keep the loop responsive
+
+// --- Protocol ---
+#define MC_PROTOCOL_VERSION   772     // Minecraft 1.21.8
+#define MC_VERSION_NAME       "1.21.8"
+#define MC_BRAND              "BareSkies"
+#define MC_MOTD               "BareSkies \\u00a77- a sky full of islands"
