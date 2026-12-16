@@ -20,6 +20,7 @@
 #define S_PONG                0x01
 #define S_LOGIN_DISCONNECT    0x00
 #define S_LOGIN_SUCCESS       0x02
+#define S_LOGIN_COMPRESSION   0x03
 #define S_CFG_PLUGIN          0x01
 #define S_CFG_FINISH          0x03
 #define S_CFG_FEATURES        0x0C
@@ -79,6 +80,7 @@ typedef struct {
     uint8_t  uuid[16];
     int32_t  eid;
     bool     in_world;
+    bool     compress;           // Set Compression sent: packets carry a data-length field
     uint8_t  gamemode;
 
     double   x, y, z;
@@ -102,6 +104,7 @@ static conn_t   s_conn[MAX_CONNS];
 static int32_t  s_next_eid = 1;
 static uint32_t s_tick;
 static int64_t  s_world_age;
+static int64_t  s_time_offset = 1000;   // time of day = age + offset
 
 // Chunk offsets sorted nearest-first, for streaming.
 static int8_t   s_spiral[WIN_CELLS][2];
@@ -110,32 +113,37 @@ static int8_t   s_spiral[WIN_CELLS][2];
 static uint8_t s_pkt[PKT_BUF_SIZE];
 static wbuf_t  s_w;
 
+// Payload starts at s_pkt + 6; the prefix room holds the length varint and, once
+// compression is on, the "data length = 0" (uncompressed) marker.
 static wbuf_t *pk(int id) {
-    wb_init(&s_w, s_pkt + 5, PKT_BUF_SIZE - 5);
+    wb_init(&s_w, s_pkt + 6, PKT_BUF_SIZE - 6);
     wb_varint(&s_w, id);
     return &s_w;
 }
 
-static bool pk_frame(const uint8_t **out, int *len) {
+static bool pk_frame(bool comp, const uint8_t **out, int *len) {
     if (s_w.overflow) { LOG("packet overflow (id buffer %d)\n", s_w.len); return false; }
-    int vs = varint_size(s_w.len);
-    uint8_t *start = s_pkt + 5 - vs;
-    varint_put(start, s_w.len);
+    int body = s_w.len + (comp ? 1 : 0);
+    int vs = varint_size(body);
+    uint8_t *start = s_pkt + 6 - (comp ? 1 : 0) - vs;
+    varint_put(start, body);
+    if (comp) s_pkt[5] = 0;
     *out = start;
-    *len = s_w.len + vs;
+    *len = body + vs;
     return true;
 }
 
 static void pk_send(int c) {
     const uint8_t *p; int n;
     if (!s_conn[c].used || s_conn[c].closing) return;
-    if (pk_frame(&p, &n) && !net_send(c, p, n)) s_conn[c].closing = true;
+    if (pk_frame(s_conn[c].compress, &p, &n) && !net_send(c, p, n)) s_conn[c].closing = true;
 }
 
-// Send to every in-world player except `except` (-1 for all).
+// Send to every in-world player except `except` (-1 for all). In-world players always
+// use compressed framing.
 static void pk_broadcast(int except) {
     const uint8_t *p; int n;
-    if (!pk_frame(&p, &n)) return;
+    if (!pk_frame(true, &p, &n)) return;
     for (int i = 0; i < MAX_CONNS; i++) {
         conn_t *o = &s_conn[i];
         if (i == except || !o->used || o->closing || !o->in_world) continue;
@@ -143,9 +151,21 @@ static void pk_broadcast(int except) {
     }
 }
 
+// Send pre-framed packets (gen_data.c), re-framing them if compression is on.
 static void send_raw(int c, const uint8_t *data, int len) {
-    if (!s_conn[c].used || s_conn[c].closing) return;
-    if (!net_send(c, data, len)) s_conn[c].closing = true;
+    conn_t *p = &s_conn[c];
+    if (!p->used || p->closing) return;
+    if (!p->compress) { if (!net_send(c, data, len)) p->closing = true; return; }
+    while (len > 0 && !p->closing) {
+        int32_t plen;
+        int h = varint_try_decode(data, len, &plen);
+        if (h <= 0 || h + plen > len) break;
+        uint8_t hdr[6];
+        int hn = varint_put(hdr, plen + 1);
+        hdr[hn++] = 0;
+        if (!net_send(c, hdr, hn) || !net_send(c, data + h, plen)) p->closing = true;
+        data += h + plen; len -= h + plen;
+    }
 }
 
 static inline uint8_t angle_byte(float deg) {
@@ -238,7 +258,7 @@ static void stream_chunks(int c, int budget) {
         int dx = s_spiral[k][0], dz = s_spiral[k][1];
         int i = win_idx(dx, dz);
         if (win_get(p, i)) continue;
-        if (!chunk_send(c, p->ccx + dx, p->ccz + dz)) { p->closing = true; return; }
+        if (!chunk_send(c, p->ccx + dx, p->ccz + dz, p->compress)) { p->closing = true; return; }
         win_set(p, i);
         budget--;
         if (net_micros() - start > limit) break;   // always sends at least one
@@ -332,7 +352,7 @@ static void join_world(int c) {
 
     w = pk(S_SET_TIME);
     wb_i64(w, s_world_age);
-    wb_i64(w, 1000 + s_world_age);
+    wb_i64(w, s_world_age + s_time_offset);
     wb_bool(w, true);
     pk_send(c);
 
@@ -465,6 +485,15 @@ static void handle_command(int c, const char *cmd) {
         snprintf(buf, sizeof(buf), "\u00a77Light mode %d: %s", g_light_mode,
                  g_light_mode ? "no light data" : "full-bright sky light");
         system_chat(c, buf);
+    } else if (!strncmp(cmd, "time ", 5)) {
+        int64_t want = !strcmp(cmd + 5, "night") ? 14000 : !strcmp(cmd + 5, "noon") ? 6000 : 1000;
+        int64_t day = (s_world_age + s_time_offset) % 24000;
+        s_time_offset += (want - day + 24000) % 24000;
+        wbuf_t *w = pk(S_SET_TIME);
+        wb_i64(w, s_world_age);
+        wb_i64(w, s_world_age + s_time_offset);
+        wb_bool(w, true);
+        pk_broadcast(-1);
     } else if (!strcmp(cmd, "perf")) {
         chunk_stats_t *s = &g_chunk_stats;
         uint32_t n = s->chunks ? s->chunks : 1;
@@ -618,6 +647,9 @@ static void handle_packet(int c, int id, rbuf_t *r) {
                 if (i != c && s_conn[i].used && s_conn[i].in_world && !strcmp(s_conn[i].name, p->name)) {
                     kick(c, "You are already in the sky"); return;
                 }
+            wb_varint(pk(S_LOGIN_COMPRESSION), COMPRESS_THRESHOLD);
+            pk_send(c);
+            p->compress = true;
             wbuf_t *w = pk(S_LOGIN_SUCCESS);
             wb_bytes(w, p->uuid, 16);
             wb_string(w, p->name);
@@ -688,8 +720,14 @@ void server_on_data(int c, const uint8_t *data, int len) {
             if (h == 0 || off + h + plen > p->rlen) break;      // incomplete
             rbuf_t r;
             rb_init(&r, p->rbuf + off + h, plen);
-            int32_t id = rb_varint(&r);
-            if (!r.err) handle_packet(c, id, &r);
+            if (p->compress && rb_varint(&r) != 0) {
+                // Client compressed a large packet (>= threshold). We don't inflate on the
+                // device; such packets (huge item NBT, books) are rare and safe to ignore.
+                LOG("ignoring compressed client packet (%d B)\n", (int)plen);
+            } else {
+                int32_t id = rb_varint(&r);
+                if (!r.err) handle_packet(c, id, &r);
+            }
             off += h + plen;
         }
         if (off > 0) {

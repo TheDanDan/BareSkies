@@ -7,6 +7,8 @@
 #include "mcbuf.h"
 #include "net.h"
 #include "gen_data.h"
+#include "deflate.h"
+#include "config.h"
 
 #define PKT_CHUNK_DATA 0x27
 
@@ -29,12 +31,16 @@ static secmeta_t s_meta[WORLD_SECTIONS];
 // ---------------- staged output ----------------
 // Either streams to a connection through a small staging buffer, or (mem) writes into
 // a fixed memory region and reports overflow through ok=false.
-typedef struct { int conn; uint8_t *buf; int n, cap; bool ok, mem; } out_t;
+typedef struct { int conn; uint8_t *buf; int n, cap; bool ok, mem; deflate_t *z; } out_t;
 
 // Serialized sections from pass 1, so pass 2 doesn't regenerate them.
 #define SECTION_CACHE_BYTES 16384
 static uint8_t s_stage[512];
 static uint8_t s_cache[SECTION_CACHE_BYTES];
+
+// Compressed chunk output; chunks that don't fit are sent uncompressed.
+static deflate_t s_defl;
+static uint8_t   s_comp[8192];
 
 static void out_flush(out_t *o) {
     if (o->mem) return;
@@ -43,6 +49,7 @@ static void out_flush(out_t *o) {
 }
 static void out_bytes(out_t *o, const void *src, int len) {
     const uint8_t *p = (const uint8_t *)src;
+    if (o->z) { defl_write(o->z, p, len); return; }
     if (o->mem) {
         if (!o->ok || o->n + len > o->cap) { o->ok = false; return; }
         memcpy(o->buf + o->n, p, (size_t)len);
@@ -182,7 +189,46 @@ static void write_heightmaps(out_t *o) {
     }
 }
 
-bool chunk_send(int conn, int32_t cx, int32_t cz) {
+// Everything after the packet length: id, header, sections, light.
+static void emit_body(out_t *o, chunkgen_t *g, int32_t cx, int32_t cz, int data_size,
+                      uint32_t sky_mask, int sky_count) {
+    out_varint(o, PKT_CHUNK_DATA);
+    out_i32(o, cx);
+    out_i32(o, cz);
+    write_heightmaps(o);
+    out_varint(o, data_size);
+    for (int sy = 0; sy < WORLD_SECTIONS && o->ok; sy++) {
+        secmeta_t *m = &s_meta[sy];
+        if (m->count == 0) {            // all air: single-value container
+            uint16_t air = 0;
+            write_section(o, m, &air, &air, g->chunk_biome);
+            continue;
+        }
+        if (m->cache_off >= 0) { out_bytes(o, s_cache + m->cache_off, m->size); continue; }
+        uint16_t cnt;                   // not cached: regenerate
+        chunkgen_fill_section(g, sy, s_sec);
+        build_palette(s_sec, s_pal, &cnt);
+        write_section(o, m, s_sec, s_pal, g->chunk_biome);
+    }
+    out_varint(o, 0);                   // block entities
+    if (sky_mask) { out_varint(o, 1); out_u64(o, sky_mask); } else out_varint(o, 0);
+    out_varint(o, 0);                   // block light mask
+    out_varint(o, 0);                   // empty sky light mask
+    out_varint(o, 0);                   // empty block light mask
+    out_varint(o, sky_count);
+    static const uint8_t full[64] = {
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF };
+    for (int i = 0; i < sky_count && o->ok; i++) {
+        out_varint(o, 2048);
+        for (int k = 0; k < 2048 / 64; k++) out_bytes(o, full, 64);
+    }
+    out_varint(o, 0);                   // block light arrays
+}
+
+bool chunk_send(int conn, int32_t cx, int32_t cz, bool compress) {
     uint32_t t0 = net_micros();
     chunkgen_t *g = &s_gen;
     chunkgen_prepare(g, cx, cz);
@@ -204,7 +250,7 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
             meta_for(m, n, count, s_pal, g->chunk_biome);
             m->cache_off = -1;
             if (count) {
-                out_t mo = { -1, s_cache + cache_used, 0, SECTION_CACHE_BYTES - cache_used, true, true };
+                out_t mo = { -1, s_cache + cache_used, 0, SECTION_CACHE_BYTES - cache_used, true, true, NULL };
                 write_section(&mo, m, s_sec, s_pal, g->chunk_biome);
                 if (mo.ok) { m->cache_off = cache_used; cache_used += mo.n; }
                 if (lo < 0) lo = sy;
@@ -238,50 +284,38 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
              + 1 /*block entities*/ + light_size;
 
     uint32_t t1 = net_micros();
-    out_t o = { conn, s_stage, 0, (int)sizeof(s_stage), true, false };
-    out_varint(&o, body);
-    out_varint(&o, PKT_CHUNK_DATA);
-    out_i32(&o, cx);
-    out_i32(&o, cz);
-    write_heightmaps(&o);
-    out_varint(&o, data_size);
-
-    // Pass 2: regenerate and stream each section.
-    for (int sy = 0; sy < WORLD_SECTIONS && o.ok; sy++) {
-        secmeta_t *m = &s_meta[sy];
-        if (m->count == 0) {            // all air: single-value container
-            uint16_t air = 0;
-            write_section(&o, m, &air, &air, g->chunk_biome);
-            continue;
+    uint32_t wire = 0;
+    bool ok = true;
+    if (compress && body >= COMPRESS_THRESHOLD) {
+        out_t zo = { .ok = true, .z = &s_defl };
+        defl_begin(&s_defl, s_comp, (int)sizeof(s_comp));
+        emit_body(&zo, g, cx, cz, data_size, sky_mask, sky_count);
+        int clen = defl_end(&s_defl);
+        if (clen > 0) {
+            out_t o = { conn, s_stage, 0, (int)sizeof(s_stage), true, false, NULL };
+            out_varint(&o, varint_size(body) + clen);
+            out_varint(&o, body);                 // uncompressed length
+            out_bytes(&o, s_comp, clen);
+            out_flush(&o);
+            ok = o.ok;
+            wire = (uint32_t)(varint_size(varint_size(body) + clen) + varint_size(body) + clen);
+            goto done;
         }
-        if (m->cache_off >= 0) { out_bytes(&o, s_cache + m->cache_off, m->size); continue; }
-        uint16_t cnt;
-        chunkgen_fill_section(g, sy, s_sec);
-        build_palette(s_sec, s_pal, &cnt);
-        write_section(&o, m, s_sec, s_pal, g->chunk_biome);
     }
-
-    out_varint(&o, 0);                       // block entities
-    if (sky_mask) { out_varint(&o, 1); out_u64(&o, sky_mask); } else out_varint(&o, 0);
-    out_varint(&o, 0);                       // block light mask
-    out_varint(&o, 0);                       // empty sky light mask
-    out_varint(&o, 0);                       // empty block light mask
-    out_varint(&o, sky_count);
-    static const uint8_t full[64] = {
-        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
-        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
-        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
-        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF };
-    for (int i = 0; i < sky_count && o.ok; i++) {
-        out_varint(&o, 2048);
-        for (int k = 0; k < 2048 / 64; k++) out_bytes(&o, full, 64);
+    {
+        out_t o = { conn, s_stage, 0, (int)sizeof(s_stage), true, false, NULL };
+        if (compress) { out_varint(&o, body + 1); out_u8(&o, 0); }   // "not compressed" marker
+        else out_varint(&o, body);
+        emit_body(&o, g, cx, cz, data_size, sky_mask, sky_count);
+        out_flush(&o);
+        ok = o.ok;
+        wire = (uint32_t)(body + varint_size(body) + (compress ? 1 : 0));
     }
-    out_varint(&o, 0);                       // block light arrays
-    out_flush(&o);
+done:;
     uint32_t t2 = net_micros();
     g_chunk_stats.chunks++;
     g_chunk_stats.gen_us += t1 - t0;
     g_chunk_stats.total_us += t2 - t0;
-    g_chunk_stats.bytes += (uint32_t)(body + varint_size(body));
-    return o.ok;
+    g_chunk_stats.bytes += wire;
+    return ok;
 }

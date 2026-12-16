@@ -18,6 +18,7 @@ MC_VERSION = "1.21.8"
 WORLD_MIN_Y = 0
 WORLD_HEIGHT = 256
 CLOUD_HEIGHT = 84          # vanilla clouds render *below* the islands: the "sea of clouds"
+AMBIENT_LIGHT = 1.0        # blocks stay lit at night; only the sky darkens
 
 # Biomes we send, in registry order. Index == network biome id.
 BIOMES = ["plains", "forest", "desert", "snowy_plains", "cherry_grove"]
@@ -143,6 +144,7 @@ def dimension_type_nbt(src):
     d["height"] = WORLD_HEIGHT
     d["logical_height"] = WORLD_HEIGHT
     d["cloud_height"] = CLOUD_HEIGHT
+    d["ambient_light"] = AMBIENT_LIGHT
     msl = d["monster_spawn_light_level"]
     f = [
         ("ambient_light", TAG_FLOAT, d["ambient_light"]),

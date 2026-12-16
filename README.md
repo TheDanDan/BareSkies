@@ -17,7 +17,7 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 - Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
 - Chunk streaming around each player, keep-alive, and falling into the void sends you back to spawn
 
-Resources on the Pico: about 112 KB of flash and 79 KB of static RAM. A chunk takes about 8 ms and 4 KB to generate and send (`/perf`).
+Resources on the Pico: about 112 KB of flash and 79 KB of static RAM. A chunk takes about 6 ms to generate and averages about 360 B on the wire after compression (`/perf`).
 
 ## Running on a Pico
 

@@ -14,7 +14,7 @@ pico_sdk_init()
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 add_executable(bareskies
     ${ROOT}/src/main.c ${ROOT}/src/server.c ${ROOT}/src/chunk.c
-    ${ROOT}/src/world.c ${ROOT}/src/mcbuf.c ${ROOT}/src/gen_data.c ${ROOT}/src/persist.c ${ROOT}/src/edits.c
+    ${ROOT}/src/world.c ${ROOT}/src/mcbuf.c ${ROOT}/src/gen_data.c ${ROOT}/src/persist.c ${ROOT}/src/edits.c ${ROOT}/src/deflate.c
     net_usb.c usb_descriptors.c persist_flash.c)
 target_include_directories(bareskies PRIVATE ${ROOT}/include ${CMAKE_CURRENT_LIST_DIR})
 target_compile_definitions(bareskies PRIVATE PLATFORM_PICO)

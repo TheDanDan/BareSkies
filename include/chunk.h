@@ -8,4 +8,5 @@ extern chunk_stats_t g_chunk_stats;
 // 0 = full-bright sky light arrays over the chunk content, 1 = no light data (client default)
 extern int g_light_mode;
 
-bool chunk_send(int conn, int32_t cx, int32_t cz);
+// compress: connection uses Set Compression framing (packets >= COMPRESS_THRESHOLD are zlib).
+bool chunk_send(int conn, int32_t cx, int32_t cz, bool compress);

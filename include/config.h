@@ -14,6 +14,7 @@
 #define MAX_CONNS             (MAX_PLAYERS + 2) // + spare slots for status pings / logins
 #define RECV_BUF_SIZE         2048    // per-connection inbound packet buffer
 #define PKT_BUF_SIZE          4096    // shared outbound packet build buffer
+#define COMPRESS_THRESHOLD    512     // Set Compression threshold: above any normal client packet (chat <= ~300 B)
 #define KEEPALIVE_MS          10000
 #define TIMEOUT_MS            30000
 
