@@ -28,7 +28,8 @@
 #define VIEW_RADIUS           5       // chunks sent around each player (square radius)
 #define WORLD_SEED            0xB5A11E5u
 #define WORLD_LIMIT           1536    // |x|,|z| beyond this is empty sky (islands live inside)
-#define VOID_Y                -16     // void death (creative teleports to spawn)
+#define VOID_Y                -16     // below this, players return from the sky (survival takes damage)
+#define VOID_RETURN_RISE      32      // blocks above the ground a void fall returns you to
 
 // --- Floating islands ---
 #define ISLAND_COUNT          13

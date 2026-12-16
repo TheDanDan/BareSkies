@@ -115,7 +115,6 @@ typedef struct {
         uint32_t start;
         uint16_t state, tool;   // state 0 means idle
     } dig;
-    uint8_t  held;
 } conn_t;
 
 static conn_t   s_conn[MAX_CONNS];
@@ -342,8 +341,9 @@ static void send_inventory(int c) {
     inv->state = (inv->state + 1) & 0x7fff;
     wb_varint(w, inv->state);
     wb_varint(w, SLOT_COUNT);
-    for (int i = 0; i < SLOT_COUNT; ++i) write_stack(w, *inventory_slot(inv, i));
-    write_stack(w, inv->cursor);
+    // Every resync carries the cursor too, so the client never shows phantom items.
+    for (int i = 0; i < SLOT_COUNT; ++i) write_stack(w, inventory_view(inv, i));
+    write_stack(w, inv->s[INV_CURSOR]);
     pk_send(c);
 }
 
@@ -368,13 +368,14 @@ static bool equal_stack(stack_t a, stack_t b) {
 
 static void container_click(int c, rbuf_t *r) {
     inventory_t *inv = &s_conn[c].inv;
+    bool creative = s_conn[c].gamemode;
     int window = rb_varint(r), state = rb_varint(r);
     int slot = (int16_t)rb_u16(r), button = (int8_t)rb_u8(r), mode = rb_varint(r);
     int n = rb_varint(r);
     if (window != inv->window || n < 0 || n > SLOT_COUNT) { send_inventory(c); return; }
     // Omitted slots are predicted unchanged. Predictions never become inventory.
     static stack_t predicted[SLOT_COUNT];
-    for (int i = 0; i < SLOT_COUNT; ++i) predicted[i] = *inventory_slot(inv, i);
+    for (int i = 0; i < SLOT_COUNT; ++i) predicted[i] = inventory_view(inv, i);
     for (int i = 0; i < n && !r->err; ++i) {
         int index = rb_u16(r);
         if (index >= SLOT_COUNT) { send_inventory(c); return; }
@@ -382,10 +383,10 @@ static void container_click(int c, rbuf_t *r) {
     }
     stack_t cursor = read_prediction(r);
     // Like vanilla, process queued clicks with an old state id and then resync.
-    bool sync = r->err || r->pos != r->len || !inventory_click(inv, slot, button, mode) ||
-                state != inv->state || !equal_stack(inv->cursor, cursor);
+    bool sync = r->err || r->pos != r->len || !inventory_click(inv, slot, button, mode, creative) ||
+                state != inv->state || !equal_stack(inv->s[INV_CURSOR], cursor);
     for (int i = 0; i < SLOT_COUNT && !sync; ++i)
-        sync = !equal_stack(*inventory_slot(inv, i), predicted[i]);
+        sync = !equal_stack(inventory_view(inv, i), predicted[i]);
     if (sync) send_inventory(c);
 }
 
@@ -404,11 +405,9 @@ static void reopen_table(int c) {
     system_chat(c, "Make room in your inventory to close the crafting table.");
 }
 
+// Items left in the 2x2 grid appear in the table's grid.
 static void open_table(int c) {
-    inventory_t *inv = &s_conn[c].inv;
-    if (!inventory_close(inv)) { reopen_table(c); return; }
-    inv->window = 1;
-    inv->slots[0] = (stack_t){0}; // the personal grid remains hidden
+    inventory_open_table(&s_conn[c].inv);
     show_table(c);
 }
 
@@ -467,12 +466,16 @@ static void join_world(int c) {
     wb_varint(w, VIEW_RADIUS);
     wb_varint(w, VIEW_RADIUS);          // simulation distance
     wb_bool(w, false);                  // reduced debug info
-    wb_bool(w, true);                   // respawn screen
+    wb_bool(w, false);                  // respawn screen: players respawn at once
     wb_bool(w, false);                  // limited crafting
     write_spawn_info(w, p);
     wb_bool(w, false);                  // enforces secure chat
     pk_send(c);
 
+    w = pk(S_GAME_EVENT);
+    wb_u8(w, 11);                       // immediate respawn, like doImmediateRespawn
+    wb_f32(w, 1);
+    pk_send(c);
     send_abilities(c);
     send_health(c);
     send_inventory(c);
@@ -619,7 +622,7 @@ static void mine(int c, int action, int x, int y, int z) {
     }
     uint32_t now = net_millis();
     uint16_t state = world_get_block(x, y, z);
-    uint16_t tool = p->inv.slots[HOTBAR + p->held].item;
+    uint16_t tool = inventory_hand(&p->inv, false)->item;
     int ms = mining_time(state, tool);
     if (action == 0 && ms > 0) {
         p->dig.x = x; p->dig.y = y; p->dig.z = z;
@@ -660,7 +663,7 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
     if (!replaceable(target)) {
         x += off[face][0]; y += off[face][1]; z += off[face][2];
     }
-    stack_t *s = &p->inv.slots[hand ? OFFHAND : HOTBAR + p->held];
+    stack_t *s = inventory_hand(&p->inv, hand);
     uint16_t state = s->count ? item_to_block(s->item) : 0;
     if (!state || y < WORLD_MIN_Y || y >= WORLD_MIN_Y + WORLD_HEIGHT ||
         !replaceable(world_get_block(x, y, z))) {
@@ -770,9 +773,13 @@ typedef enum {
     HURT_FALL = DAMAGE_FALL, HURT_VOID = DAMAGE_VOID, HURT_GENERIC = DAMAGE_GENERIC
 } damage_source_t;
 
-static void hurt(int c, int amount, damage_source_t source) {
+static void respawn(int c);
+
+// Returns true if the player died. Death respawns at once at spawn, keeping
+// the inventory (no death screen).
+static bool hurt(int c, int amount, damage_source_t source) {
     conn_t *p = &s_conn[c];
-    if (!p->life.health || amount <= 0 || p->gamemode) return;
+    if (!p->life.health || amount <= 0 || p->gamemode) return false;
     p->life.health -= amount < p->life.health ? amount : p->life.health;
     wbuf_t *w = pk(S_DAMAGE_EVENT);
     wb_varint(w, p->eid);
@@ -786,7 +793,7 @@ static void hurt(int c, int amount, damage_source_t source) {
     wb_f32(w, 0);
     pk_broadcast(-1);
     send_health(c);
-    if (p->life.health) return;
+    if (p->life.health) return false;
 
     int window = p->inv.window;
     // If the grid cannot be returned, retain it and reopen after respawn.
@@ -805,6 +812,8 @@ static void hurt(int c, int amount, damage_source_t source) {
     pk_send(c);
     remove_entity(c);
     system_chat(-1, message);
+    respawn(c);
+    return true;
 }
 
 static void respawn(int c) {
@@ -815,7 +824,7 @@ static void respawn(int c) {
     wb_u8(w, 0);
     pk_send(c);
     send_abilities(c);
-    wb_varint(pk(S_SET_HELD), p->held);
+    wb_varint(pk(S_SET_HELD), p->inv.held);
     pk_send(c);
     start_level(c);
     teleport(c, g_world.spawn_x + 0.5, g_world.spawn_y, g_world.spawn_z + 0.5, 0, 0);
@@ -834,6 +843,41 @@ static bool cushions_fall(uint16_t state) {
            (state >= FIRST_WATER_STATE && state <= LAST_WATER_STATE);
 }
 
+// Highest non-air block of a column, or -1 over empty sky.
+static int column_ground(int32_t x, int32_t z) {
+    for (int y = WORLD_MIN_Y + WORLD_HEIGHT - 1; y >= WORLD_MIN_Y; --y)
+        if (world_get_block(x, y, z) != B_AIR) return y;
+    return -1;
+}
+
+// The void doesn't kill outright. Each fall in a streak costs twice the last,
+// then the player drops back from the sky above the same column, or above the
+// nearest island, without fall damage.
+static void void_fall(int c) {
+    conn_t *p = &s_conn[c];
+    if (!p->gamemode && hurt(c, life_void(&p->life, net_millis()), HURT_VOID)) return;
+    int32_t x = (int32_t)floor(p->x), z = (int32_t)floor(p->z);
+    double tx = p->x, tz = p->z;
+    int ground = column_ground(x, z);
+    const island_t *best = NULL;
+    int64_t best_d = 0;
+    for (int i = 0; ground < 0 && i < g_world.island_count; ++i) {
+        const island_t *is = &g_world.islands[i];
+        int64_t dx = is->x - x, dz = is->z - z, d = dx*dx + dz*dz;
+        if (!best || d < best_d) { best = is; best_d = d; }
+    }
+    if (best) {
+        tx = best->x + 0.5; tz = best->z + 0.5;
+        ground = column_ground(best->x, best->z);
+        if (ground < 0) ground = best->top + ISLAND_LANDING_RISE;
+    } else if (ground < 0) {
+        tx = g_world.spawn_x + 0.5; tz = g_world.spawn_z + 0.5;
+        ground = g_world.spawn_y - 1;
+    }
+    system_chat(c, "\u00a77You fell through the clouds...");
+    teleport(c, tx, ground + 1 + VOID_RETURN_RISE, tz, p->yaw, p->pitch);
+}
+
 static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
     conn_t *p = &s_conn[c];
     if (p->awaiting_tp) return;
@@ -850,13 +894,9 @@ static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
         if (cushions_fall(world_get_block(bx, by, bz)) ||
             cushions_fall(world_get_block(bx, by + 1, bz))) p->life.peak = y;
     }
+    if (y < VOID_Y) { void_fall(c); return; }
     int damage = life_move(&p->life, y, grounded, p->gamemode);
-    if (damage) hurt(c, damage, y < VOID_Y ? HURT_VOID : HURT_FALL);
-    if (!p->life.health) return;
-    if (y < VOID_Y) {
-        system_chat(c, "\u00a77You fell through the clouds...");
-        teleport(c, g_world.spawn_x + 0.5, g_world.spawn_y, g_world.spawn_z + 0.5, p->yaw, p->pitch);
-    }
+    if (damage && hurt(c, damage, HURT_FALL)) return;
     recenter(c, floor_chunk(p->x), floor_chunk(p->z));
 }
 
@@ -912,8 +952,13 @@ static void handle_play(int c, int id, rbuf_t *r) {
             mine(c, status, x, y, z);
             ack_block(c, seq);
         } else if (status == 3 || status == 4) {
-            stack_t *s = &p->inv.slots[HOTBAR + p->held];
+            stack_t *s = inventory_hand(&p->inv, false);
             stack_take(s, status == 3 ? s->count : 1);
+            send_inventory(c);
+        } else if (status == 6) {          // swap the held item with the offhand (F)
+            stack_t *s = inventory_hand(&p->inv, false), *o = inventory_hand(&p->inv, true), held = *s;
+            *s = *o;
+            *o = held;
             send_inventory(c);
         }
         break;
@@ -933,8 +978,8 @@ static void handle_play(int c, int id, rbuf_t *r) {
     case C_SET_CARRIED_ITEM: {
         int s = (int16_t)rb_u16(r);
         if (!r->err && s >= 0 && s < 9) {
-            if (s != p->held) p->dig.state = 0;
-            p->held = (uint8_t)s;
+            if (s != p->inv.held) p->dig.state = 0;
+            p->inv.held = (uint8_t)s;
         }
         break;
     }
@@ -942,11 +987,12 @@ static void handle_play(int c, int id, rbuf_t *r) {
         int slot = (int16_t)rb_u16(r);
         int32_t count = rb_varint(r);
         int32_t item = count > 0 ? rb_varint(r) : 0;
-        if (!p->gamemode || r->err || slot < 5 || slot >= SLOT_COUNT ||
+        int index = inventory_index(0, slot); // always player-menu numbering
+        if (!p->gamemode || r->err || index < INV_HOTBAR || index > INV_OFFHAND ||
             count < 0 || count > stack_limit(item)) {
             send_inventory(c);
         } else {
-            p->inv.slots[slot] = (stack_t){item, count};
+            p->inv.s[index] = count ? (stack_t){item, count} : (stack_t){0};
         }
         break;
     }

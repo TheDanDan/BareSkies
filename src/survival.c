@@ -7,21 +7,29 @@ void life_spawn(life_t *life, double y) {
 }
 
 int life_move(life_t *life, double y, bool grounded, bool creative) {
-    if (!life->health) return 0;
+    if (!life->health || y < VOID_Y) return 0;
     int damage = 0;
-    if (!creative) {
-        if (y < VOID_Y) damage = life->health;
-        else if (grounded && !life->grounded) {
-            double fall = life->peak - y - 3;
-            if (fall >= 20) damage = 20;
-            else if (fall > 0) {
-                damage = (int)fall;
-                if (damage < fall) ++damage; // round up fractional blocks
-            }
+    bool landed = grounded && !life->grounded;
+    if (landed && !creative && !life->safe_fall) {
+        double fall = life->peak - y - 3;
+        if (fall >= 20) damage = 20;
+        else if (fall > 0) {
+            damage = (int)fall;
+            if (damage < fall) ++damage; // round up fractional blocks
         }
     }
+    if (landed) life->safe_fall = false; // a teleport counts as grounded until the player leaves it
     if (grounded || creative || y > life->peak) life->peak = y;
     life->grounded = grounded;
+    return damage;
+}
+
+int life_void(life_t *life, uint32_t now_ms) {
+    if (life->void_streak && now_ms - life->void_ms >= VOID_STREAK_MS) life->void_streak = 0;
+    int damage = VOID_DAMAGE << life->void_streak; // 3, 6, 12, 24: the fourth is always lethal
+    if (life->void_streak < 3) ++life->void_streak;
+    life->void_ms = now_ms;
+    life->safe_fall = true;
     return damage;
 }
 

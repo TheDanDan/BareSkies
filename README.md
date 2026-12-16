@@ -14,14 +14,20 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
   The forest at spawn always has an oak and a grotto. Use `/islands` to see each shape, biome and entrance coordinates.
 - Vanilla clouds render *below* the islands (custom dimension `cloud_height`): that's the sea of clouds
 - Players join in survival. Mine blocks, collect drops, craft in the 2×2 inventory grid or use a crafting table for 3×3 recipes.
-- Falls cost health after three blocks. The void kills survival players and returns creative players to spawn.
-- Hunger stays full. You keep your inventory through death, but disconnecting clears it. Drops go straight into storage and are lost if it is full.
+- Storage is the hotbar, the offhand and the crafting grid. The main inventory and armor slots are locked
+  and show gray glass panes. Clicks behave like vanilla: drag to spread items, double-click to collect,
+  shift-click, number keys, the offhand key, Q and Ctrl+Q, and middle-click in creative.
+- Falls cost health after three blocks. Falling into the void returns you from the sky above where you fell,
+  or above the nearest island, and that fall back does no damage. In survival each void fall costs
+  3 health, then 6, then 12, and so on. The streak resets after two minutes without one.
+- There is no death screen: you respawn at spawn at once, with full health and your inventory.
+- Hunger stays full. Disconnecting clears your inventory. Drops go straight to the hotbar and are lost if it is full.
 - Multiplayer: up to 4 players see each other move, plus chat and tab list
 - Commands include `/spawn`, `/islands`, `/island <n>`, `/seed`. Anyone can use `/gamemode creative` and `/gamemode survival` for testing.
 - Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
 - Chunk streaming around each player and keep-alive
 
-The Pico release build uses about 94 KiB of flash and 89 KiB of static RAM.
+The Pico release build uses about 95 KiB of flash and 88 KiB of static RAM.
 The server sends an 11×11 chunk window. The client can omit the outer ring and
 still render four chunks (64 blocks) in each direction, covering the gaps between
 linked islands. Streaming shares a 35 ms budget per tick across players, checked
@@ -36,9 +42,12 @@ To reduce flash wear, the server saves after 10 seconds without edits, or after
 five minutes of continuous edits. Power loss or stopping the process can lose
 changes since the last successful save. Failed saves retry after 10, 20, 40 and
 80 seconds. Five consecutive failures make the world read-only until restart.
-Inventory stays in memory through death. When a crafting table is too full to
-return items to storage, the personal grid and the cursor, it reopens so you
-can make room.
+Inventory stays in memory through death. Items that don't fit in the hotbar
+when you close your inventory stay in the 2×2 grid, and they appear in a
+crafting table's grid. When a crafting table is too full to return items to the
+hotbar, the 2×2 grid cells and the cursor, it reopens so you can make room.
+Shift-crafting stops before a batch that doesn't fit, instead of dropping the
+rest like vanilla, because the server has no item entities.
 
 To get started, turn an oak, birch, spruce, cherry, dark oak, acacia or jungle log into four planks. Fill the 2×2 grid with planks to make a crafting table. Other recipes include sticks, wooden and stone tools, swords, torches, ladders, chests and furnaces. Chests and furnaces are decorative for now. Tools have no durability cost.
 
@@ -96,7 +105,9 @@ frames larger than 256 bytes.
 
 `tools/test_bot.js` is an end-to-end test using mineflayer (a 1.21.8 protocol implementation).
 It logs in, decodes every chunk, checks the terrain, digs a block and runs commands.
-Run `tools/test_survival.js` against a fresh PC world to check mining, crafting, placement, damage and respawn. Both tests modify the world.
+`tools/test_survival.js` checks mining, crafting, drags, double-clicks, placement, damage, the void and respawn.
+Both tests switch to creative at the end and put back every block they changed, so you can run them
+against your own world.
 
 ```sh
 cd tools && npm install && node test_bot.js 127.0.0.1 25565
