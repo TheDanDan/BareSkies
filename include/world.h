@@ -7,12 +7,12 @@
 #include "config.h"
 
 // Bump whenever generation changes: saves made by another version are discarded.
-#define WORLDGEN_VERSION 3
+#define WORLDGEN_VERSION 4
 #define ISLAND_LANDING_RISE 4 // level 3x3 centre above the surface base
 
 enum { RIDGE, MESA, PLATEAU, SPIRES, CRESCENT, SHAPE_COUNT };
 #define MAX_LOBES 7
-#define GROTTO_SHAFT_X 3   // entrance offset from the chamber centre
+#define GROTTO_SHAFT_X 3   // v3 server compatibility only
 
 typedef struct {
     int8_t dx, dz;
@@ -30,8 +30,8 @@ typedef struct {
     uint8_t lobe_count;
     uint8_t shape;
     lobe_t lobes[MAX_LOBES];
-    int8_t peak_x, peak_z; // grotto centre relative to the landing
-    uint8_t spire;         // extra keel depth, zero if there is no grotto
+    int8_t peak_x, peak_z; // buried chamber relative to landing
+    uint8_t spire;         // v3 server compatibility, always zero
 } island_t;
 
 typedef struct {
@@ -57,7 +57,7 @@ bool world_set_block(int32_t x, int32_t y, int32_t z, uint16_t state);
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z);
 
 // ---- chunk generation ----
-#define CG_MAX_TREES   16
+#define CG_MAX_TREES   17
 
 typedef struct {
     int8_t  lx, lz;      // trunk position relative to chunk origin (may be outside 0..15)
@@ -72,7 +72,7 @@ typedef struct {
     int16_t  bot[256];   // lowest block y
     uint8_t  biome[256];
     uint8_t  surface[256]; // phase-dependent material region
-    uint8_t  grotto[256];  // horizontal distance squared to cavity, or 255
+    uint8_t  cave[256];  // packed radius, centre offset and geode flag
     uint8_t  base[256];  // reference level for the cave and strata
     uint8_t  water[256]; // pond depth
     uint8_t  edge[256];  // 0 at island centre .. 255 at the rim

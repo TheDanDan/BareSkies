@@ -6,6 +6,7 @@
 // Exercise the private writers without changing the firmware's public API.
 #include "../src/chunk.c"
 #include "edits.h"
+#include "gen_survival.h"
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s failed\n", __FILE__, __LINE__, #expr); \
@@ -147,7 +148,17 @@ static int edge_distance(const island_t *a, int dx, int dz, int *eye) {
             switch (world_get_block(x, y, z)) {
             case B_CRIMSON_NYLIUM: case B_WARPED_NYLIUM: case B_SOUL_SAND: case B_SOUL_SOIL:
                 if (world_get_block(x, y + 1, z) == B_SOUL_SOIL ||
-                    world_get_block(x, y + 1, z) == B_SOUL_SAND) continue;
+                    world_get_block(x, y + 1, z) == B_SOUL_SAND ||
+                    world_get_block(x, y + 1, z) == B_CRIMSON_NYLIUM ||
+                    world_get_block(x, y + 1, z) == B_WARPED_NYLIUM) continue;
+                *eye = y + 2;
+                return k;
+            case B_BLACKSTONE: case B_BASALT: case B_MAGMA_BLOCK:
+                if (world_get_block(x, y + 1, z) == B_BLACKSTONE ||
+                    world_get_block(x, y + 1, z) == B_BASALT ||
+                    world_get_block(x, y + 1, z) == B_MAGMA_BLOCK ||
+                    world_get_block(x, y + 1, z) == B_NETHERRACK) continue;
+                if (a->biome != BIOME_EMBER_ISLE || g_world.phase[a - g_world.islands]) continue;
                 *eye = y + 2;
                 return k;
             case B_GRASS: case B_GRASS_SNOWY: case B_SAND: case B_RED_SAND:
@@ -193,7 +204,6 @@ static void check_link(const island_t *a, const island_t *b) {
 static void check_layout(void) {
     CHECK(g_world.island_count == ISLAND_COUNT);
     CHECK(g_world.islands[0].biome == BIOME_FOREST);
-    CHECK(g_world.islands[0].spire);
     CHECK(!g_world.islands[0].x && !g_world.islands[0].z);
     CHECK(!g_world.spawn_x && !g_world.spawn_z);
     int y = g_world.spawn_y;
@@ -239,7 +249,7 @@ static void check_layout(void) {
 // Measure the real coasts, not the placement bounds. Also sample full
 // sections to catch biomes with missing trees, decorations or height range.
 static void check_distribution(void) {
-    int typical = 0, large = 0, widest = 0, grottos = 0, fallback = 0;
+    int typical = 0, large = 0, widest = 0, interior = 0, pits = 0, bumps = 0, fallback = 0;
     static bool seen[MC_BIOME_COUNT][MC_MAX_STATE_ID + 1];
     bool shapes[SHAPE_COUNT] = {false};
     for (int seed = 0; seed < 100; ++seed) {
@@ -253,7 +263,8 @@ static void check_distribution(void) {
             shapes[a->shape] = true;
             int x0 = WORLD_LIMIT, z0 = WORLD_LIMIT, x1 = -WORLD_LIMIT, z1 = -WORLD_LIMIT;
             int high = 0, pond = 0;
-            grottos += a->spire != 0;
+            int carved = 0;
+            uint8_t heights[256][256] = {{0}};
             for (int cz = (a->z - a->reach) >> 4; cz <= (a->z + a->reach) >> 4; ++cz) {
                 for (int cx = (a->x - a->reach) >> 4; cx <= (a->x + a->reach) >> 4; ++cx) {
                     chunkgen_t g;
@@ -266,6 +277,32 @@ static void check_distribution(void) {
                         if (z < z0) z0 = z;
                         if (z > z1) z1 = z;
                         if (g.top[k] - a->top > high) high = g.top[k] - a->top;
+                        int ix = x-a->x+128, iz = z-a->z+128;
+                        CHECK(ix > 0 && ix < 255 && iz > 0 && iz < 255);
+                        heights[iz][ix] = g.top[k];
+                        if (g.cave[k]) {
+                            for (int dy = 0; dy < 4; ++dy) {
+                                int b = world_get_block(x, g.top[k]-dy, z);
+                                CHECK(b != B_AIR && b != B_AMETHYST);
+                            }
+                            if (g.cave[k] & 7) {
+                                int mid = a->top - 7 + ((g.cave[k] >> 3) & 3);
+                                CHECK(world_get_block(x, mid, z) == B_AIR);
+                                ++carved;
+                            }
+                        }
+                        if (g.water[k]) {
+                            int y = g.top[k];
+                            CHECK(y == a->top + 4);
+                            for (int dy = 0; dy < g.water[k]; ++dy) {
+                                CHECK(world_get_block(x, y-dy, z) == B_WATER);
+                                for (int d = -1; d <= 1; d += 2) {
+                                    CHECK(world_get_block(x+d, y-dy, z) != B_AIR);
+                                    CHECK(world_get_block(x, y-dy, z+d) != B_AIR);
+                                }
+                            }
+                            CHECK(world_get_block(x, y-g.water[k], z) == B_CLAY);
+                        }
                         pond += g.water[k] != 0;
                     }
                     if (seed >= 8) continue;
@@ -277,10 +314,36 @@ static void check_distribution(void) {
                             CHECK(sec[k] <= MC_MAX_STATE_ID);
                             if (sec[k]) {
                                 CHECK(g.top[k & 255] >= 0);
-                                seen[g.biome[k & 255]][sec[k]] = true;
+                                int biome = g.biome[k & 255];
+                                if (biome == BIOME_FOREST) {
+                                    CHECK(sec[k] != B_CRAFTING_TABLE && sec[k] != B_STONE_BRICKS);
+                                    CHECK(sec[k] != B_MOSSY_STONE_BRICKS && sec[k] != B_SEA_LANTERN);
+                                }
+                                seen[biome][sec[k]] = true;
                             }
                         }
                     }
+                }
+            }
+            CHECK(carved >= 20);
+            for (int z = 1; z < 255; ++z) for (int x = 1; x < 255; ++x) {
+                int y = heights[z][x];
+                int lo = 256, hi = 0;
+                int adj[] = {heights[z-1][x], heights[z+1][x], heights[z][x-1], heights[z][x+1]};
+                for (int d = 0; d < 4; ++d) {
+                    if (adj[d] < lo) lo = adj[d];
+                    if (adj[d] > hi) hi = adj[d];
+                }
+                if (!y) {
+                    CHECK(!lo); // no single-column shafts through the footprint
+                    continue;
+                }
+                if (lo) {
+                    if (a->shape != MESA && a->shape != SPIRES)
+                        CHECK(y - lo <= 1 && hi - y <= 1);
+                    ++interior;
+                    pits += y < lo;
+                    bumps += y > hi;
                 }
             }
             int span = 1 + (x1 - x0 > z1 - z0 ? x1 - x0 : z1 - z0);
@@ -293,16 +356,20 @@ static void check_distribution(void) {
         }
         CHECK(biomes == (1u << MC_BIOME_COUNT) - 1);
     }
-    printf("100 seeds: %d typical, %d large, max %d, %d grottos, %d fallback layouts\n",
-           typical, large, widest, grottos, fallback);
+    printf("100 seeds: %d typical, %d large, max %d, %d interior, %d pits, %d bumps, %d fallback layouts\n",
+           typical, large, widest, interior, pits, bumps, fallback);
     CHECK(typical > 75 * ISLAND_COUNT && large >= 40 && widest >= 112);
-    CHECK(grottos >= 65 * ISLAND_COUNT && fallback < 5);
+    CHECK(interior > 1000000 && pits == 0 && bumps == 0 && fallback < 5);
     for (int i = 0; i < SHAPE_COUNT; ++i) CHECK(shapes[i]);
-    CHECK(seen[BIOME_BIRCH_FOREST][B_BIRCH_LOG] && seen[BIOME_BIRCH_FOREST][B_LILY_OF_THE_VALLEY]);
-    CHECK(seen[BIOME_DARK_FOREST][B_DARK_OAK_LOG] && seen[BIOME_DARK_FOREST][B_PODZOL]);
-    CHECK(seen[BIOME_SAVANNA][B_ACACIA_LOG] && seen[BIOME_SAVANNA][B_COARSE_DIRT]);
+    CHECK(seen[BIOME_FOREST][B_AMETHYST] && seen[BIOME_FOREST][B_CALCITE]);
+    CHECK(seen[BIOME_SKY_MEADOW][B_JUNGLE_LOG] && seen[BIOME_SKY_MEADOW][B_SAND]);
+    CHECK(seen[BIOME_CLOUD_SEA][B_WHITE_WOOL] && seen[BIOME_CLOUD_SEA][B_SNOW_BLOCK]);
+    CHECK(seen[BIOME_SUNLIT_HIGHLANDS][B_OAK_LEAVES] && seen[BIOME_SUNLIT_HIGHLANDS][B_CALCITE]);
+    CHECK(seen[BIOME_WORLD_TREE][B_DARK_OAK_LOG] && seen[BIOME_WORLD_TREE][B_PODZOL]);
+    CHECK(seen[BIOME_SKY_RUINS][B_STONE_BRICKS] && seen[BIOME_SKY_RUINS][B_MOSSY_STONE_BRICKS]);
     CHECK(seen[BIOME_BADLANDS][B_RED_SAND] && seen[BIOME_BADLANDS][B_WHITE_TERRACOTTA]);
-    CHECK(seen[BIOME_JUNGLE][B_JUNGLE_LOG] && seen[BIOME_JUNGLE][B_VINE]);
+    CHECK(seen[BIOME_EMBER_ISLE][B_MAGMA_BLOCK] && seen[BIOME_EMBER_ISLE][B_BASALT]);
+    CHECK(seen[BIOME_CRYSTAL_GROVE][B_SEA_LANTERN] && seen[BIOME_CRYSTAL_GROVE][B_PURPLE_STAINED_GLASS]);
     CHECK(seen[BIOME_MUSHROOM_FIELDS][B_MYCELIUM] && seen[BIOME_MUSHROOM_FIELDS][B_MUSHROOM_STEM]);
     CHECK(seen[BIOME_LUSH_CAVES][B_MOSS_BLOCK] && seen[BIOME_LUSH_CAVES][B_FLOWERING_AZALEA]);
     CHECK(seen[BIOME_LUSH_CAVES][B_AZALEA] && seen[BIOME_LUSH_CAVES][B_WATER]);
@@ -321,6 +388,11 @@ static void check_layouts(void) {
     world_init_fallback(WORLD_SEED);
     check_layout();
     CHECK(g_world.islands[1].x == 74);
+    for (int i = 0; i < ISLAND_COUNT; ++i) {
+        const island_t *a = &g_world.islands[i];
+        if (a->shape == PLATEAU)
+            CHECK(world_get_block(a->x + a->r / 2, a->top + 4, a->z) == B_WATER);
+    }
 }
 
 static void compare_points(int cx, int cz) {
@@ -339,7 +411,6 @@ static void compare_points(int cx, int cz) {
 
 static void check_phases(void) {
     const uint32_t seeds[] = {0, 37, WORLD_SEED, UINT32_MAX};
-    int grottos = 0;
     for (size_t s = 0; s < sizeof seeds / sizeof seeds[0]; ++s) {
         world_init(seeds[s]);
         for (int i = 0; i < ISLAND_COUNT; ++i) {
@@ -353,24 +424,7 @@ static void check_phases(void) {
             const lobe_t *tip = &a->lobes[a->lobe_count - 1];
             compare_points((a->x + tip->dx) >> 4, (a->z + tip->dz) >> 4);
             int px = a->x + a->peak_x, pz = a->z + a->peak_z;
-            if (a->spire) {
-                ++grottos;
-                CHECK(world_get_block(px, a->top - 5, pz) == B_AIR);
-                CHECK(world_get_block(px, a->top - 2, pz) == B_AMETHYST);
-                CHECK(world_get_block(px, a->top - 8, pz) == B_AMETHYST);
-                CHECK(world_get_block(px - 2, a->top - 7, pz) == B_GLOW_LICHEN);
-                // Walk a two-block high path out of the chamber and up
-                // through a three-wide opening. No leaves may seal the exit.
-                for (int x = px; x <= px + 3; ++x)
-                    for (int y = a->top - 6; y <= a->top - 5; ++y)
-                        CHECK(world_get_block(x, y, pz) == B_AIR);
-                for (int z = pz - 1; z <= pz + 1; ++z) {
-                    CHECK(world_get_block(px + 3, a->top - 8, z) != B_AIR);
-                    for (int y = a->top - 6; y < WORLD_HEIGHT; ++y)
-                        CHECK(world_get_block(px + 3, y, z) == B_AIR);
-                }
-                compare_points(px >> 4, pz >> 4);
-            }
+            compare_points(px >> 4, pz >> 4);
             for (int z = (a->z - a->reach) >> 4; z <= (a->z + a->reach) >> 4; ++z) {
                 for (int x = (a->x - a->reach) >> 4; x <= (a->x + a->reach) >> 4; ++x) {
                     chunkgen_t before, after;
@@ -382,7 +436,7 @@ static void check_phases(void) {
                 }
             }
             int top = a->top + ISLAND_LANDING_RISE;
-            if (a->spire) CHECK(world_get_block(px, a->top - 5, pz) != B_AIR);
+            CHECK(world_get_block(px, a->top - 5, pz) != B_AIR);
             int block = world_get_block(a->x, top, a->z);
             CHECK(block == B_SOUL_SAND || block == B_SOUL_SOIL ||
                   block == B_CRIMSON_NYLIUM || block == B_WARPED_NYLIUM);
@@ -397,7 +451,6 @@ static void check_phases(void) {
         generate(0, 0, replay);
         CHECK(!memcmp(first, replay, sizeof first));
     }
-    CHECK(grottos >= 2 * ISLAND_COUNT);
 }
 
 static void check_world(void) {

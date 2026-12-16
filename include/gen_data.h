@@ -5,22 +5,23 @@
 #define MC_MAX_STATE_ID 27945
 #define MC_DIRECT_BPE 15   // bits per entry for direct block palettes
 #define MC_ENTITY_PLAYER 149
-#define MC_BIOME_COUNT 13
+#define MC_BIOME_COUNT 13  // island biomes, excluding the empty sky default
 
 // Network biome ids (registry order)
-#define BIOME_PLAINS 0
+#define BIOME_SKY_MEADOW 0
 #define BIOME_FOREST 1
-#define BIOME_DESERT 2
-#define BIOME_SNOWY_PLAINS 3
+#define BIOME_CLOUD_SEA 2
+#define BIOME_EMBER_ISLE 3
 #define BIOME_CHERRY_GROVE 4
-#define BIOME_BIRCH_FOREST 5
-#define BIOME_DARK_FOREST 6
-#define BIOME_SAVANNA 7
+#define BIOME_SUNLIT_HIGHLANDS 5
+#define BIOME_WORLD_TREE 6
+#define BIOME_SKY_RUINS 7
 #define BIOME_BADLANDS 8
-#define BIOME_JUNGLE 9
+#define BIOME_CRYSTAL_GROVE 9
 #define BIOME_MUSHROOM_FIELDS 10
 #define BIOME_LUSH_CAVES 11
 #define BIOME_ICE_SPIKES 12
+#define BIOME_PLAINS 13
 
 // Block state ids (internal palette)
 #define B_AIR                      0  // minecraft:air
@@ -72,6 +73,15 @@
 #define B_RED_TERRACOTTA       10179  // minecraft:red_terracotta
 #define B_YELLOW_TERRACOTTA    10169  // minecraft:yellow_terracotta
 #define B_LILY_OF_THE_VALLEY    2134  // minecraft:lily_of_the_valley
+#define B_WHITE_WOOL            2093  // minecraft:white_wool
+#define B_CALCITE              23376  // minecraft:calcite
+#define B_QUARTZ_BLOCK         10044  // minecraft:quartz_block
+#define B_PURPLE_STAINED_GLASS  6134  // minecraft:purple_stained_glass
+#define B_SEA_LANTERN          11613  // minecraft:sea_lantern
+#define B_STONE_BRICKS          6780  // minecraft:stone_bricks
+#define B_MOSSY_STONE_BRICKS    6781  // minecraft:mossy_stone_bricks
+#define B_CRACKED_STONE_BRICKS  6782  // minecraft:cracked_stone_bricks
+#define B_MAGMA_BLOCK          13566  // minecraft:magma_block
 #define B_VINE                  7103  // minecraft:vine
 #define B_GLOW_LICHEN           7175  // minecraft:glow_lichen
 #define B_SHORT_GRASS           2048  // minecraft:short_grass
@@ -112,7 +122,7 @@
 
 // Pre-framed configuration packets (length-prefixed, ready to send)
 extern const uint8_t GEN_KNOWN_PACKS[25];
-extern const uint8_t GEN_REGISTRIES[2264];
+extern const uint8_t GEN_REGISTRIES[3538];
 extern const uint8_t GEN_TAGS[2348];
 
 // Sorted (item id, block state) pairs
