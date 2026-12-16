@@ -25,7 +25,7 @@
 #define WORLD_MIN_Y           0
 #define WORLD_HEIGHT          256
 #define WORLD_SECTIONS        (WORLD_HEIGHT / 16)
-#define VIEW_RADIUS           4       // chunks sent around each player (square radius)
+#define VIEW_RADIUS           5       // chunks sent around each player (square radius)
 #define WORLD_SEED            0xB5A11E5u
 #define WORLD_LIMIT           1536    // |x|,|z| beyond this is empty sky (islands live inside)
 #define VOID_Y                -16     // void death (creative teleports to spawn)

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-int      net_init(void);
+int      net_init(uint16_t port, bool lan);
 // Pump I/O. Invokes the server_on_* callbacks below.
 void     net_poll(void);
 // Queue bytes for a connection. Blocks (pumping I/O) until accepted.

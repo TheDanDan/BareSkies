@@ -19,15 +19,17 @@ static int64_t slot_serial(int s) {
     persist_hdr_t h;
     memcpy(&h, slot_ptr(s), sizeof(h));
     uint32_t len = (uint32_t)h.dir_n * 4u + (uint32_t)h.rec_n * 4u;
-    if (h.magic != PERSIST_MAGIC || h.version != PERSIST_VERSION || sizeof(h) + len > SLOT_SIZE) return -1;
-    if (persist_crc32(0, slot_ptr(s) + sizeof(h), len) != h.crc) return -1;
+    if (!persist_compatible(&h) || sizeof(h) + len > SLOT_SIZE) return -1;
+    if (persist_crc32(persist_header_crc(&h), slot_ptr(s) + sizeof(h), len) != h.crc) return -1;
     return h.serial;
 }
 
 static int newest_slot(void) {
     int64_t a = slot_serial(0), b = slot_serial(1);
     if (a < 0 && b < 0) return -1;
-    return b > a ? 1 : 0;
+    if (a < 0) return 1;
+    if (b < 0) return 0;
+    return (int32_t)(b - a) > 0 ? 1 : 0;
 }
 
 bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, const void *b, uint32_t nb) {
@@ -39,7 +41,7 @@ bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, c
     const uint8_t *seg[3] = { (const uint8_t *)h, (const uint8_t *)a, (const uint8_t *)b };
     uint32_t len[3] = { sizeof(*h), na, nb };
     int si = 0; uint32_t so = 0;
-    uint8_t page[FLASH_PAGE_SIZE];
+    static uint8_t page[FLASH_PAGE_SIZE];
     for (uint32_t off = 0; off < total; off += FLASH_PAGE_SIZE) {
         if (off % FLASH_SECTOR_SIZE == 0) {
             uint32_t ints = save_and_disable_interrupts();

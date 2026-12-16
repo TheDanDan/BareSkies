@@ -15,7 +15,7 @@ int stack_limit(int item);
 void stack_take(stack_t *s, int count);
 stack_t *inventory_slot(inventory_t *inv, int slot);
 void inventory_add(inventory_t *inv, stack_t item);
-void inventory_close(inventory_t *inv);
+bool inventory_close(inventory_t *inv);
 stack_t craft_match(const stack_t *grid, int width);
 bool inventory_click(inventory_t *inv, int slot, int button, int mode);
 
@@ -30,4 +30,5 @@ typedef struct {
 } life_t;
 
 void life_spawn(life_t *life, double y);
-bool life_move(life_t *life, double y, bool grounded, bool creative);
+// Updates fall tracking and returns damage for the server to apply.
+int life_move(life_t *life, double y, bool grounded, bool creative);

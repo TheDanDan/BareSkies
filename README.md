@@ -21,11 +21,24 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 - Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
 - Chunk streaming around each player and keep-alive
 
-The Pico release build uses about 91 KiB of flash and 85 KiB of static RAM.
+The Pico release build uses about 94 KiB of flash and 89 KiB of static RAM.
+The server sends an 11×11 chunk window. The client can omit the outer ring and
+still render four chunks (64 blocks) in each direction, covering the gaps between
+linked islands. Streaming shares a 35 ms budget per tick across players, checked
+after each chunk. A larger window can take more ticks to finish.
 Use `/perf` to check chunk timing and wire size in the current session.
 
-**World generation changed in version 3.** Older saves start with an empty edit table.
-Back up any world you want to keep before playing on the new firmware or PC server.
+**Back up your world before upgrading.** Save format 3 stores block edits and the
+phase of each island. It requires a matching seed and generator version. Older
+save formats start with an empty edit table and can be overwritten on the next save.
+
+To reduce flash wear, the server saves after 10 seconds without edits, or after
+five minutes of continuous edits. Power loss or stopping the process can lose
+changes since the last successful save. Failed saves retry after 10, 20, 40 and
+80 seconds. Five consecutive failures make the world read-only until restart.
+Inventory stays in memory through death. When a crafting table is too full to
+return items to storage, the personal grid and the cursor, it reopens so you
+can make room.
 
 To get started, turn an oak, birch, spruce, cherry, dark oak, acacia or jungle log into four planks. Fill the 2×2 grid with planks to make a crafting table. Other recipes include sticks, wooden and stone tools, swords, torches, ladders, chests and furnaces. Chests and furnaces are decorative for now. Tools have no durability cost.
 
@@ -40,6 +53,12 @@ python tools/flash.py build_pico/bareskies.uf2   # first time: hold BOOTSEL whil
 python tools/bridge.py                          # then connect Minecraft 1.21.8 to localhost
 ```
 
+The bridge and PC server listen on 127.0.0.1 by default. Add `--lan` to either
+command to listen on all interfaces. Only use this on a trusted network. Login
+is offline and anyone can change game modes. The flasher only touches USB
+serial ports with VID 2E8A and PID 000A by default. Its `--any` option allows
+other Raspberry Pi product IDs.
+
 To build the firmware you need the pico-sdk (2.1+), the Arm GNU toolchain, CMake and Ninja:
 
 ```sh
@@ -52,7 +71,7 @@ cmake --build build_pico
 
 ```sh
 cmake -S . -B build_pc -G Ninja && cmake --build build_pc
-./build_pc/bareskies
+./build_pc/bareskies  # optional arguments [port] [--lan]
 ```
 
 ## Previewing islands
@@ -68,6 +87,12 @@ python tools/preview_islands.py 37 -o build_pc/seed37.png
 ```
 
 ## Testing
+
+Run `ctest --test-dir build_pc --output-on-failure` for the host suite. It includes
+a framed fake transport, simulated Pico flash and USB, PC file replacement and
+Python bridge/flasher tests. No board is required. The Pico GCC build emits
+`.su` files with per-function stack usage and checks selected handlers for
+frames larger than 256 bytes.
 
 `tools/test_bot.js` is an end-to-end test using mineflayer (a 1.21.8 protocol implementation).
 It logs in, decodes every chunk, checks the terrain, digs a block and runs commands.

@@ -25,6 +25,7 @@ void wb_varint(wbuf_t *w, int32_t v);
 void wb_string(wbuf_t *w, const char *s);
 void wb_position(wbuf_t *w, int32_t x, int32_t y, int32_t z);
 // Text component as network NBT: {"text": s} encoded as a bare string tag.
+void wb_text_n(wbuf_t *w, const char *s, int n);  // includes embedded NULs
 void wb_text(wbuf_t *w, const char *s);
 
 int  varint_size(int32_t v);
@@ -47,6 +48,7 @@ int64_t  rb_i64(rbuf_t *r);
 float    rb_f32(rbuf_t *r);
 double   rb_f64(rbuf_t *r);
 int32_t  rb_varint(rbuf_t *r);
+int      rb_string_limit(rbuf_t *r, char *out, int cap, int utf16_units);
 int      rb_string(rbuf_t *r, char *out, int max);  // NUL-terminated, truncates
 void     rb_bytes(rbuf_t *r, void *out, int n);
 void     rb_skip(rbuf_t *r, int n);

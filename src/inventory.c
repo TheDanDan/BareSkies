@@ -118,19 +118,36 @@ void inventory_add(inventory_t *inv, stack_t item) {
     store(inv, &item); // no item entities: excess is lost
 }
 
-void inventory_close(inventory_t *inv) {
-    for (int i = 1; i <= (inv->window ? 9 : 4); ++i) {
-        stack_t *s = inventory_slot(inv, i);
-        inventory_add(inv, *s);
-        *s = (stack_t){0};
-    }
-    inventory_add(inv, inv->cursor);
-    inv->cursor = inv->slots[0] = (stack_t){0};
-    inv->window = 0;
-}
-
 static void update_result(inventory_t *inv) {
     inv->slots[0] = craft_match(inventory_slot(inv, 1), inv->window ? 3 : 2);
+}
+
+static bool return_stack(inventory_t *inv, stack_t s) {
+    if (!s.count) return true;
+    store(inv, &s);
+    store_range(inv, &s, 1, 5, true);
+    store_range(inv, &s, 1, 5, false);
+    if (s.count) transfer(&s, &inv->cursor, s.count);
+    return !s.count;
+}
+
+// Stage the whole close. If all five overflow slots fill, the original
+// window, result and cursor must still be usable. Server callbacks are serial.
+bool inventory_close(inventory_t *inv) {
+    static inventory_t next;
+    next = *inv;
+    next.window = 0;
+    next.cursor = (stack_t){0};
+    for (int i = 1; i <= 4; ++i) next.slots[i] = (stack_t){0};
+    for (int i = 0; i < 9; ++i) next.grid[i] = (stack_t){0};
+    for (int i = 0; i < 9; ++i)
+        if (!return_stack(&next, inv->grid[i])) return false;
+    for (int i = 1; i <= 4; ++i)
+        if (!return_stack(&next, inv->slots[i])) return false;
+    if (!return_stack(&next, inv->cursor)) return false;
+    update_result(&next);
+    *inv = next;
+    return true;
 }
 
 static void craft(inventory_t *inv, int mode, int button) {
@@ -144,7 +161,7 @@ static void craft(inventory_t *inv, int mode, int button) {
                 room += space(&inv->slots[i], batch.item);
             if (room < batch.count) return;
             store(inv, &batch);
-        } else if (mode != 4) {
+        } else {
             stack_t *dst = mode == 2 ? &inv->slots[HOTBAR + button] : &inv->cursor;
             if (space(dst, batch.item) < batch.count) return;
             transfer(&batch, dst, batch.count);
@@ -152,7 +169,7 @@ static void craft(inventory_t *inv, int mode, int button) {
         for (int i = 1; i <= (inv->window ? 9 : 4); ++i)
             stack_take(inventory_slot(inv, i), 1);
         update_result(inv);
-        if (mode != 1 && !(mode == 4 && button)) return;
+        if (mode != 1) return;
     }
 }
 
@@ -173,6 +190,7 @@ bool inventory_click(inventory_t *inv, int slot, int button, int mode) {
     stack_t *s = inventory_slot(inv, slot);
     if (!s || (mode == 4 && cursor->count)) return false;
     if (!slot) {
+        if (mode == 4) return false;
         craft(inv, mode, button);
         return true;
     }

@@ -76,7 +76,7 @@
 #define C_SWING               0x3C
 #define C_USE_ITEM_ON         0x3F
 
-enum { ST_HANDSHAKE, ST_STATUS, ST_LOGIN, ST_CONFIG, ST_PLAY };
+enum { ST_HANDSHAKE, ST_STATUS, ST_LOGIN, ST_CONFIG, ST_FINISH, ST_PLAY };
 
 #define WIN       (2 * VIEW_RADIUS + 1)
 #define WIN_CELLS (WIN * WIN)
@@ -107,6 +107,7 @@ typedef struct {
     uint32_t last_rx, last_ka;
     int64_t  ka_id;
     int32_t  tp_id;
+    bool     awaiting_tp;
 
     inventory_t inv;
     struct {
@@ -206,7 +207,7 @@ static void system_chat(int c, const char *msg) {
 static void kick(int c, const char *msg) {
     conn_t *p = &s_conn[c];
     if (p->state == ST_LOGIN) {
-        char json[160];
+        static char json[160];
         snprintf(json, sizeof(json), "{\"text\":\"%s\"}", msg);
         wb_string(pk(S_LOGIN_DISCONNECT), json);
         pk_send(c);
@@ -314,7 +315,9 @@ static void teleport(int c, double x, double y, double z, float yaw, float pitch
     recenter(c, floor_chunk(x), floor_chunk(z));
     p->x = x; p->y = y; p->z = z; p->yaw = yaw; p->pitch = pitch;
     wbuf_t *w = pk(S_PLAYER_POSITION);
-    wb_varint(w, ++p->tp_id);
+    p->awaiting_tp = true;
+    p->tp_id = p->tp_id == INT32_MAX ? 1 : p->tp_id + 1;
+    wb_varint(w, p->tp_id);
     wb_f64(w, x); wb_f64(w, y); wb_f64(w, z);
     wb_f64(w, 0); wb_f64(w, 0); wb_f64(w, 0);
     wb_f32(w, yaw); wb_f32(w, pitch);
@@ -370,7 +373,7 @@ static void container_click(int c, rbuf_t *r) {
     int n = rb_varint(r);
     if (window != inv->window || n < 0 || n > SLOT_COUNT) { send_inventory(c); return; }
     // Omitted slots are predicted unchanged. Predictions never become inventory.
-    stack_t predicted[SLOT_COUNT];
+    static stack_t predicted[SLOT_COUNT];
     for (int i = 0; i < SLOT_COUNT; ++i) predicted[i] = *inventory_slot(inv, i);
     for (int i = 0; i < n && !r->err; ++i) {
         int index = rb_u16(r);
@@ -386,16 +389,27 @@ static void container_click(int c, rbuf_t *r) {
     if (sync) send_inventory(c);
 }
 
-static void open_table(int c) {
+static void show_table(int c) {
     inventory_t *inv = &s_conn[c].inv;
-    inventory_close(inv);
-    inv->window = 1;
     wbuf_t *w = pk(S_OPEN_SCREEN);
     wb_varint(w, inv->window);
     wb_varint(w, MENU_CRAFTING);
     wb_text(w, "Crafting");
     pk_send(c);
     send_inventory(c);
+}
+
+static void reopen_table(int c) {
+    show_table(c);
+    system_chat(c, "Make room in your inventory to close the crafting table.");
+}
+
+static void open_table(int c) {
+    inventory_t *inv = &s_conn[c].inv;
+    if (!inventory_close(inv)) { reopen_table(c); return; }
+    inv->window = 1;
+    inv->slots[0] = (stack_t){0}; // the personal grid remains hidden
+    show_table(c);
 }
 
 // ---------------- player state ----------------
@@ -482,7 +496,9 @@ static void join_world(int c) {
     w = pk(S_SET_CENTER_CHUNK);
     wb_varint(w, p->ccx); wb_varint(w, p->ccz);
     pk_send(c);
+    if (p->closing) return;
     stream_chunks(c, 9);
+    if (p->closing) return;
 
     teleport(c, p->x, p->y, p->z, p->yaw, p->pitch);
 
@@ -508,7 +524,7 @@ static void join_world(int c) {
     p->in_world = true;
     send_spawn_entity(-1, p);
 
-    char msg[96];
+    static char msg[96];
     snprintf(msg, sizeof(msg), "\u00a7e%s joined the sky (%d online)", p->name, players_online());
     system_chat(-1, msg);
     system_chat(c, "\u00a7bWelcome to BareSkies! \u00a77Commands: /spawn /islands /seed");
@@ -529,7 +545,7 @@ static void leave_world(int c) {
     wbuf_t *w = pk(S_PLAYER_INFO_REMOVE);
     wb_varint(w, 1); wb_bytes(w, p->uuid, 16);
     pk_broadcast(c);
-    char msg[64];
+    static char msg[64];
     snprintf(msg, sizeof(msg), "\u00a7e%s left the sky", p->name);
     system_chat(-1, msg);
     LOG("[leave] %s\n", p->name);
@@ -571,6 +587,11 @@ static void restore_block(int c, int x, int y, int z) {
 }
 
 static bool set_block(int c, int32_t x, int32_t y, int32_t z, uint16_t state) {
+    if (persist_read_only()) {
+        system_chat(c, "World is read-only after repeated save failures.");
+        restore_block(c, x, y, z);
+        return false;
+    }
     if (!world_set_block(x, y, z, state)) {
         system_chat(c, "\u00a7cThe sky can't hold any more changes (edit table full).");
         restore_block(c, x, y, z);
@@ -656,7 +677,7 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
 // ---------------- commands ----------------
 static void handle_command(int c, const char *cmd) {
     conn_t *p = &s_conn[c];
-    char buf[160];
+    static char buf[160];
     if (!strcmp(cmd, "gamemode survival") || !strcmp(cmd, "gamemode creative")) {
         p->gamemode = !strcmp(cmd, "gamemode creative");
         p->life.peak = p->y;
@@ -735,7 +756,7 @@ static void handle_command(int c, const char *cmd) {
 
 // ---------------- packet handlers ----------------
 static void send_status(int c) {
-    char json[256];
+    static char json[256];
     snprintf(json, sizeof(json),
              "{\"version\":{\"name\":\"%s\",\"protocol\":%d},"
              "\"players\":{\"max\":%d,\"online\":%d},"
@@ -745,12 +766,17 @@ static void send_status(int c) {
     pk_send(c);
 }
 
-static void send_damage(int c) {
+typedef enum {
+    HURT_FALL = DAMAGE_FALL, HURT_VOID = DAMAGE_VOID, HURT_GENERIC = DAMAGE_GENERIC
+} damage_source_t;
+
+static void hurt(int c, int amount, damage_source_t source) {
     conn_t *p = &s_conn[c];
-    bool abyss = p->y < VOID_Y;
+    if (!p->life.health || amount <= 0 || p->gamemode) return;
+    p->life.health -= amount < p->life.health ? amount : p->life.health;
     wbuf_t *w = pk(S_DAMAGE_EVENT);
     wb_varint(w, p->eid);
-    wb_varint(w, abyss ? DAMAGE_VOID : DAMAGE_FALL);
+    wb_varint(w, source);
     wb_varint(w, 0);
     wb_varint(w, 0);
     wb_bool(w, false);
@@ -762,15 +788,17 @@ static void send_damage(int c) {
     send_health(c);
     if (p->life.health) return;
 
-    if (p->inv.window) {
-        wb_varint(pk(S_CLOSE_CONTAINER), p->inv.window);
+    int window = p->inv.window;
+    // If the grid cannot be returned, retain it and reopen after respawn.
+    if (inventory_close(&p->inv) && window) {
+        wb_varint(pk(S_CLOSE_CONTAINER), window);
         pk_send(c);
     }
-    inventory_close(&p->inv);
     p->dig.state = 0;
-    char message[80];
+    static char message[80];
     snprintf(message, sizeof message, "%s %s", p->name,
-             abyss ? "fell out of the world" : "fell from a high place");
+             source == HURT_VOID ? "fell out of the world" :
+             source == HURT_FALL ? "fell from a high place" : "died");
     w = pk(S_COMBAT_DEATH);
     wb_varint(w, p->eid);
     wb_text(w, message);
@@ -795,11 +823,20 @@ static void respawn(int c) {
     p->byaw = p->bpitch = 0;
     send_spawn_entity(-1, p);
     send_health(c);
-    send_inventory(c);
+    if (p->inv.window) reopen_table(c);
+    else send_inventory(c);
+}
+
+static bool cushions_fall(uint16_t state) {
+    return (state >= FIRST_LADDER_STATE && state <= LAST_LADDER_STATE) ||
+           (state >= FIRST_VINE_STATE && state <= LAST_VINE_STATE) ||
+           (state >= FIRST_SCAFFOLDING_STATE && state <= LAST_SCAFFOLDING_STATE) ||
+           (state >= FIRST_WATER_STATE && state <= LAST_WATER_STATE);
 }
 
 static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
     conn_t *p = &s_conn[c];
+    if (p->awaiting_tp) return;
     double x = p->x, y = p->y, z = p->z;
     float yaw = p->yaw, pitch = p->pitch;
     if (has_pos) { x = rb_f64(r); y = rb_f64(r); z = rb_f64(r); }
@@ -808,7 +845,13 @@ static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
     if (r->err || !(fabs(x) <= 30000000 && fabs(z) <= 30000000 && fabs(y) <= 20000000 &&
                     fabsf(yaw) <= 10000000 && fabsf(pitch) <= 10000000)) return;
     p->x = x; p->y = y; p->z = z; p->yaw = yaw; p->pitch = pitch;
-    if (life_move(&p->life, y, grounded, p->gamemode)) send_damage(c);
+    if (!p->gamemode && y < p->life.peak && y >= WORLD_MIN_Y - 1 && y < WORLD_MIN_Y + WORLD_HEIGHT) {
+        int bx = (int)floor(x), by = (int)floor(y), bz = (int)floor(z);
+        if (cushions_fall(world_get_block(bx, by, bz)) ||
+            cushions_fall(world_get_block(bx, by + 1, bz))) p->life.peak = y;
+    }
+    int damage = life_move(&p->life, y, grounded, p->gamemode);
+    if (damage) hurt(c, damage, y < VOID_Y ? HURT_VOID : HURT_FALL);
     if (!p->life.health) return;
     if (y < VOID_Y) {
         system_chat(c, "\u00a77You fell through the clouds...");
@@ -824,30 +867,39 @@ static void handle_play(int c, int id, rbuf_t *r) {
         return;
     }
     switch (id) {
-    case C_ACCEPT_TELEPORT: break;
+    case C_ACCEPT_TELEPORT:
+        if (rb_varint(r) == p->tp_id && !r->err && r->pos == r->len) p->awaiting_tp = false;
+        break;
     case C_KEEP_ALIVE: break;               // last_rx already updated
     case C_MOVE_POS:     on_move(c, true, false, r); break;
     case C_MOVE_POS_ROT: on_move(c, true, true, r); break;
     case C_MOVE_ROT:     on_move(c, false, true, r); break;
     case C_MOVE_STATUS:  on_move(c, false, false, r); break;
     case C_CHAT: {
-        char msg[257];
-        rb_string(r, msg, sizeof(msg));
-        char line[300];
-        snprintf(line, sizeof(line), "<%s> %s", p->name, msg);
-        system_chat(-1, line);
+        static char line[20 + 257];
+        int prefix = snprintf(line, sizeof line, "<%s> ", p->name);
+        int n = rb_string_limit(r, line + prefix, 257, 256);
+        if (r->err) break;
+        wbuf_t *w = pk(S_SYSTEM_CHAT);
+        wb_text_n(w, line, prefix + n);
+        wb_bool(w, false);
+        pk_broadcast(-1);
         LOG("[chat] %s\n", line);
         break;
     }
     case C_CHAT_COMMAND: {
-        char cmd[257];
-        rb_string(r, cmd, sizeof(cmd));
+        static char cmd[257];
+        int n = rb_string_limit(r, cmd, sizeof cmd, 256);
+        if (r->err || memchr(cmd, 0, n)) break;
         handle_command(c, cmd);
         break;
     }
     case C_CONTAINER_CLICK: container_click(c, r); break;
     case C_CONTAINER_CLOSE:
-        if (rb_varint(r) == p->inv.window && !r->err) inventory_close(&p->inv);
+        if (rb_varint(r) == p->inv.window && !r->err && !inventory_close(&p->inv)) {
+            reopen_table(c);
+            break;
+        }
         send_inventory(c);
         break;
     case C_PLAYER_ACTION: {
@@ -909,14 +961,36 @@ static void handle_play(int c, int id, rbuf_t *r) {
     }
 }
 
+static bool valid_name(const char *name, int n) {
+    if (n < 3 || n > 16) return false;
+    for (int i = 0; i < n; ++i) {
+        char ch = name[i];
+        if (!(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+            !(ch >= '0' && ch <= '9') && ch != '_') return false;
+    }
+    return true;
+}
+
+// Compression starts exactly when Login Start reserves a slot and name.
+// The reservation lasts through configuration and play until server_on_close.
+static bool can_join(int c) {
+    int others = 0;
+    for (int i = 0; i < MAX_CONNS; ++i) {
+        if (i == c || !s_conn[i].used || !s_conn[i].compress) continue;
+        if (!strcmp(s_conn[i].name, s_conn[c].name)) return false;
+        ++others;
+    }
+    return others < MAX_PLAYERS;
+}
+
 static void handle_packet(int c, int id, rbuf_t *r) {
     conn_t *p = &s_conn[c];
     switch (p->state) {
     case ST_HANDSHAKE:
         if (id == 0x00) {
             int32_t proto = rb_varint(r);
-            char addr[256];
-            rb_string(r, addr, sizeof(addr));
+            static char addr[256];
+            rb_string_limit(r, addr, sizeof addr, 255);
             rb_u16(r);
             int32_t intent = rb_varint(r);
             if (r->err) { p->closing = true; break; }
@@ -938,14 +1012,14 @@ static void handle_packet(int c, int id, rbuf_t *r) {
         break;
     case ST_LOGIN:
         if (id == 0x00) {
-            rb_string(r, p->name, sizeof(p->name));
+            if (p->compress) { p->closing = true; break; }
+            // Validate the full field before narrowing to the ASCII name buffer.
+            static char name[3 * 16 + 1];
+            int n = rb_string_limit(r, name, sizeof name, 16);
             rb_bytes(r, p->uuid, 16);
-            if (r->err) { p->closing = true; break; }
-            if (players_online() >= MAX_PLAYERS) { kick(c, "The sky is full, try again later"); break; }
-            for (int i = 0; i < MAX_CONNS; i++)
-                if (i != c && s_conn[i].used && s_conn[i].in_world && !strcmp(s_conn[i].name, p->name)) {
-                    kick(c, "You are already in the sky"); return;
-                }
+            if (r->err || !valid_name(name, n)) { kick(c, "Invalid player name"); break; }
+            memcpy(p->name, name, n + 1);
+            if (!can_join(c)) { kick(c, "Server full or name in use"); break; }
             wb_varint(pk(S_LOGIN_COMPRESSION), COMPRESS_THRESHOLD);
             pk_send(c);
             p->compress = true;
@@ -955,6 +1029,7 @@ static void handle_packet(int c, int id, rbuf_t *r) {
             wb_varint(w, 0);
             pk_send(c);
         } else if (id == 0x03) {            // login acknowledged
+            if (!p->compress) { p->closing = true; break; }
             p->state = ST_CONFIG;
             send_raw(c, GEN_KNOWN_PACKS, sizeof(GEN_KNOWN_PACKS));
             wbuf_t *w = pk(S_CFG_PLUGIN);
@@ -973,7 +1048,12 @@ static void handle_packet(int c, int id, rbuf_t *r) {
             send_raw(c, GEN_TAGS, sizeof(GEN_TAGS));
             pk(S_CFG_FINISH);
             pk_send(c);
-        } else if (id == C_CFG_FINISH_ACK) {
+            p->state = ST_FINISH;
+        } else if (id == C_CFG_FINISH_ACK) p->closing = true;
+        break;
+    case ST_FINISH:
+        if (id == C_CFG_FINISH_ACK) {
+            if (!p->compress || !can_join(c)) { p->closing = true; break; }
             p->state = ST_PLAY;
             p->last_ka = net_millis();
             join_world(c);

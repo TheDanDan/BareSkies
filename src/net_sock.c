@@ -69,7 +69,7 @@ void net_sleep_ms(uint32_t ms) {
 #endif
 }
 
-int net_init(void) {
+int net_init(uint16_t port, bool lan) {
 #ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
@@ -82,12 +82,12 @@ int net_init(void) {
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
-    a.sin_port = htons(SERVER_PORT);
-    a.sin_addr.s_addr = INADDR_ANY;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(lan ? INADDR_ANY : INADDR_LOOPBACK);
     if (bind(s_listen, (struct sockaddr *)&a, sizeof(a)) != 0) return -1;
     if (listen(s_listen, 8) != 0) return -1;
     set_nonblock(s_listen, 1);
-    LOG("[net] listening on TCP %d\n", SERVER_PORT);
+    LOG("[net] listening on TCP %d\n", port);
     return 0;
 }
 
@@ -156,15 +156,18 @@ bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, c
     bool ok = fwrite(h, sizeof(*h), 1, f) == 1 && (!na || fwrite(a, na, 1, f) == 1) && (!nb || fwrite(b, nb, 1, f) == 1);
     ok = (fclose(f) == 0) && ok;
     if (!ok) return false;
-    remove("world.bin");
+#ifdef _WIN32
+    return MoveFileExA("world.bin.tmp", "world.bin", MOVEFILE_REPLACE_EXISTING) != 0;
+#else
     return rename("world.bin.tmp", "world.bin") == 0;
+#endif
 }
 bool persist_backend_read(persist_hdr_t *h, void *a, uint32_t max_a, void *b, uint32_t max_b) {
     FILE *f = fopen("world.bin", "rb");
     if (!f) return false;
-    bool ok = fread(h, sizeof(*h), 1, f) == 1 && h->magic == PERSIST_MAGIC && h->version == PERSIST_VERSION;
+    bool ok = fread(h, sizeof(*h), 1, f) == 1 && persist_compatible(h);
     uint32_t na = ok ? h->dir_n * 4u : 0, nb = ok ? h->rec_n * 4u : 0;
     ok = ok && na <= max_a && nb <= max_b && (!na || fread(a, na, 1, f) == 1) && (!nb || fread(b, nb, 1, f) == 1);
     fclose(f);
-    return ok && persist_crc32(persist_crc32(0, a, na), b, nb) == h->crc;
+    return ok && persist_crc32(persist_crc32(persist_header_crc(h), a, na), b, nb) == h->crc;
 }

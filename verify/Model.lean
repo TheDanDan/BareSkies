@@ -187,13 +187,16 @@ end Packing
 
 namespace Palette
 
+abbrev directBits : Nat := 15
+abbrev maxState : Nat := 27945
+
 -- Search upwards from bit zero, at most eight increments for n ≤ 256.
 def bitsFor (n b : Nat) : Nat → Nat
   | 0 => b
   | k+1 => if 2^b < n then bitsFor n (b+1) k else b
 
 def bpe (n : Nat) :=
-  if n ≤ 1 then 0 else if n ≤ 256 then max 4 (bitsFor n 0 8) else 15
+  if n ≤ 1 then 0 else if n ≤ 256 then max 4 (bitsFor n 0 8) else directBits
 
 theorem single (n : Nat) (h : n ≤ 1) : bpe n = 0 := by simp [bpe, h]
 
@@ -210,7 +213,7 @@ theorem indirect (n : Nat) (lo : 2 ≤ n) (hi : n ≤ 256) :
     exact Nat.le_trans (show n ≤ 2^((n-1).log2 + 1) by omega)
       (Nat.pow_le_pow_right (by decide) (Nat.le_max_right _ _))
 
-theorem direct (n : Nat) (h : 256 < n) : bpe n = 15 ∧ 27945 < 2^(bpe n) := by
-  simp [bpe, show ¬ n ≤ 1 by omega, Nat.not_le.mpr h]
+theorem direct (n : Nat) (h : 256 < n) : bpe n = directBits ∧ maxState < 2^(bpe n) := by
+  simp [bpe, directBits, maxState, show ¬ n ≤ 1 by omega, Nat.not_le.mpr h]
 
 end Palette

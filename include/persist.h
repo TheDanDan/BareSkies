@@ -3,6 +3,7 @@
 // so an interrupted save always leaves the previous image intact. PC: world.bin (atomic rename).
 #include <stdint.h>
 #include <stdbool.h>
+#include "config.h"
 
 typedef struct {
     uint32_t magic;      // 'BSKY'
@@ -12,16 +13,21 @@ typedef struct {
     uint16_t gen_ver;    // world generator version (old saves are dropped when it changes)
     uint32_t seed;
     uint32_t serial;     // increments every save; newest valid slot wins
-    uint32_t crc;        // CRC-32 of the payload (directory then records)
+    uint8_t phase[ISLAND_COUNT];
+    uint8_t reserved[3];
+    uint32_t crc;        // header preceding crc, then directory and records
 } persist_hdr_t;
 
 #define PERSIST_MAGIC   0x594B5342u
-#define PERSIST_VERSION 2
+#define PERSIST_VERSION 3
 
 bool persist_load(void);
 void persist_mark_dirty(void);
 void persist_poll(uint32_t now);  // saves after edits settle (debounced)
+bool persist_read_only(void);
 bool persist_save(void);
+uint32_t persist_header_crc(const persist_hdr_t *h);
+bool persist_compatible(const persist_hdr_t *h);
 
 uint32_t persist_crc32(uint32_t crc, const void *data, uint32_t len);  // start with 0
 // Backend. Payload is two segments (directory, records).

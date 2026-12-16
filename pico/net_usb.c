@@ -2,7 +2,7 @@
 //
 // Frame: 0xB5, type, conn, len_lo, len_hi, payload[len]
 //   host->device: OPEN(1) DATA(2) CLOSE(3) BOOTSEL(4) HELLO(5)
-//   device->host: DATA(2) CLOSE(3) LOG(6)
+//   device->host: DATA(2) CLOSE(3) HELLO(5) LOG(6)
 // Baud-rate 1200 "touch" also reboots into the UF2 bootloader for flashing.
 #include <stdarg.h>
 #include <stdio.h>
@@ -40,33 +40,40 @@ void net_sleep_ms(uint32_t ms) {
 
 static bool link_up(void) { return tud_cdc_connected(); }
 
-// Write raw bytes to the CDC FIFO, pumping USB until they fit.
-static bool usb_write(const uint8_t *p, int n) {
-    uint32_t stall = net_millis();
-    while (n > 0) {
-        if (!link_up()) return false;
-        uint32_t avail = tud_cdc_write_available();
-        if (avail == 0) {
-            tud_cdc_write_flush();
-            tud_task();
-            if (net_millis() - stall > 2000) return false;   // host stopped reading
-            continue;
-        }
-        uint32_t c = (uint32_t)n < avail ? (uint32_t)n : avail;
-        c = tud_cdc_write(p, c);
-        p += c; n -= (int)c;
-        stall = net_millis();
-    }
-    return true;
+// A timeout can leave even the frame header half-written. Preserve the
+// unsent tail so the bridge can parse the following HELLO on recovery.
+static uint8_t s_tx[MAX_FRAME + 5 + 5];
+static int s_sent, s_total;
+static bool s_dead, s_wait_hello;
+
+static bool pump_tx(void) {
+    if (s_sent < s_total)
+        s_sent += tud_cdc_write(s_tx + s_sent, s_total - s_sent);
+    return s_sent == s_total;
 }
 
 static bool send_frame(uint8_t type, uint8_t conn, const void *data, int len) {
+    if (s_dead || s_wait_hello || len > MAX_FRAME) return false;
     uint8_t h[5] = { MAGIC, type, conn, (uint8_t)len, (uint8_t)(len >> 8) };
-    return usb_write(h, 5) && (len == 0 || usb_write((const uint8_t *)data, len));
+    memcpy(s_tx, h, 5);
+    if (len) memcpy(s_tx + 5, data, len);
+    s_sent = 0;
+    s_total = len + 5;
+    uint32_t stall = net_millis();
+    while (link_up()) {
+        int before = s_sent;
+        if (pump_tx()) return true;
+        if (s_sent != before) stall = net_millis();
+        tud_cdc_write_flush();
+        tud_task();
+        if (net_millis() - stall > 2000) break;
+    }
+    s_dead = true;  // no server callbacks from send, including logging
+    return false;
 }
 
 void log_printf(const char *fmt, ...) {
-    char buf[200];
+    static char buf[200];
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
@@ -76,7 +83,7 @@ void log_printf(const char *fmt, ...) {
     tud_cdc_write_flush();
 }
 
-int net_init(void) {
+int net_init(uint16_t port, bool lan) {
     // Wait (briefly) for the host so early log lines aren't lost.
     uint32_t t = net_millis();
     while (!link_up() && net_millis() - t < 3000) tud_task();
@@ -90,7 +97,14 @@ static void drop_all(void) {
 
 static void handle_frame(uint8_t type, uint8_t conn, const uint8_t *d, int len) {
     if (type == F_BOOTSEL) reset_usb_boot(0, 0);
-    if (type == F_HELLO) { drop_all(); LOG("[usb] bridge connected\n"); return; }
+    if (type == F_HELLO) {
+        s_wait_hello = true;
+        drop_all();
+        s_wait_hello = false;
+        LOG("[usb] bridge connected\n");
+        return;
+    }
+    if (s_wait_hello) return;
     if (conn >= MAX_CONNS) {
         if (type == F_OPEN) send_frame(F_CLOSE, conn, NULL, 0);
         return;
@@ -114,13 +128,37 @@ void net_poll(void) {
     static bool was_up;
     tud_task();
     bool up = link_up();
-    if (was_up && !up) drop_all();
-    was_up = up;
-    if (!up) return;
+    if (!up) {
+        if (was_up || s_dead) {
+            s_wait_hello = true;
+            drop_all();
+            s_rxn = s_sent = s_total = 0;
+            s_dead = false;
+            tud_cdc_write_clear();
+        }
+        was_up = false;
+        return;
+    }
+    if (!was_up && s_wait_hello) s_dead = true; // DTR returned
+    was_up = true;
+    if (s_dead) {
+        s_wait_hello = true;
+        drop_all();
+        const uint8_t hello[] = {MAGIC, F_HELLO, 0, 0, 0};
+        memcpy(s_tx + s_total, hello, sizeof hello);
+        s_total += sizeof hello;
+        s_dead = false;
+    }
+    if (s_sent < s_total) {
+        bool done = pump_tx();
+        tud_cdc_write_flush();
+        if (!done) return;
+    }
 
-    while (tud_cdc_available()) {
+    while (!s_dead && tud_cdc_available()) {
         int want;
-        if (s_rxn < 5) want = 5 - s_rxn;
+        if (!s_rxn) want = 1;
+        else if (s_rxn < 5) want = 5 - s_rxn;
         else want = 5 + (s_rx[3] | (s_rx[4] << 8)) - s_rxn;
         int got = (int)tud_cdc_read(s_rx + s_rxn, (uint32_t)want);
         if (got <= 0) break;
@@ -142,7 +180,7 @@ bool net_send(int c, const void *data, int len) {
     const uint8_t *p = (const uint8_t *)data;
     while (len > 0) {
         int n = len > MAX_FRAME ? MAX_FRAME : len;
-        if (!send_frame(F_DATA, (uint8_t)c, p, n)) { drop_all(); return false; }
+        if (!send_frame(F_DATA, (uint8_t)c, p, n)) return false;
         p += n; len -= n;
     }
     return true;

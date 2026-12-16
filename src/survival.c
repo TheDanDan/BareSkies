@@ -6,8 +6,8 @@ void life_spawn(life_t *life, double y) {
     *life = (life_t){ .peak = y, .health = 20, .grounded = true };
 }
 
-bool life_move(life_t *life, double y, bool grounded, bool creative) {
-    if (!life->health) return false;
+int life_move(life_t *life, double y, bool grounded, bool creative) {
+    if (!life->health) return 0;
     int damage = 0;
     if (!creative) {
         if (y < VOID_Y) damage = life->health;
@@ -22,8 +22,7 @@ bool life_move(life_t *life, double y, bool grounded, bool creative) {
     }
     if (grounded || creative || y > life->peak) life->peak = y;
     life->grounded = grounded;
-    life->health -= damage > life->health ? life->health : damage;
-    return damage != 0;
+    return damage;
 }
 
 static const mining_info_t *block_info(uint16_t state) {

@@ -87,14 +87,56 @@ static void check_position(int32_t x, int32_t y, int32_t z, const uint64_t *expe
     CHECK(!r.err && r.pos == 8 && a == x && b == y && c == z);
 }
 
+static void strings(void) {
+    uint8_t buf[64];
+    wbuf_t w;
+    rbuf_t r;
+    char out[5];
+    static const uint8_t wide[] = {0x80, 0x80, 0x80, 0x80, 0x10};
+    rb_init(&r, wide, sizeof wide);
+    rb_string(&r, out, sizeof out);
+    CHECK(r.err);
+    rb_init(&r, buf, sizeof buf);
+    rb_skip(&r, -1);
+    CHECK(r.err && r.pos == 0);
+    for (int i = 0; i < 2; i++) {
+        wb_init(&w, buf, sizeof buf);
+        wb_varint(&w, i ? INT32_MAX : -1);
+        rb_init(&r, buf, w.len);
+        rb_string(&r, out, sizeof out);
+        CHECK(r.err && r.pos == w.len);
+    }
+    wb_init(&w, buf, sizeof buf);
+    wb_text(&w, "hi \xf0\x9f\x98\x80");
+    CHECK(w.len == 12 && !memcmp(buf, "\x08\x00\x09hi \xed\xa0\xbd\xed\xb8\x80", 12));
+    wb_init(&w, buf, sizeof buf);
+    wb_text_n(&w, "a\0b", 3);
+    CHECK(w.len == 7 && !memcmp(buf, "\x08\x00\x04" "a\xc0\x80" "b", 7));
+    const char *bad[] = {"\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xf0\x9f", "\x80"};
+    for (int i = 0; i < 5; ++i) {
+        wb_init(&w, buf, sizeof buf);
+        wb_text(&w, bad[i]);
+        CHECK(w.overflow);
+    }
+    wb_init(&w, buf, sizeof buf);
+    wb_string(&w, "hi \xf0\x9f\x98\x80");
+    rb_init(&r, buf, w.len);
+    CHECK(rb_string(&r, out, sizeof out) == 3 && !strcmp(out, "hi ") && r.pos == w.len);
+}
+
 static void vectors(const char *path) {
     FILE *f = fopen(path, "r");
     CHECK(f);
     char kind;
-    int nv = 0, np = 0, nl = 0;
+    int nv = 0, np = 0, nl = 0, nd = 0;
     while (fscanf(f, " %c", &kind) == 1) {
         uint64_t word;
-        if (kind == 'V') {
+        if (kind == 'D') {
+            int bits, max;
+            CHECK(fscanf(f, "%d%d", &bits, &max) == 2);
+            CHECK(bits == MC_DIRECT_BPE && max == MC_MAX_STATE_ID);
+            ++nd;
+        } else if (kind == 'V') {
             uint32_t v;
             int n;
             uint8_t bytes[5];
@@ -119,7 +161,7 @@ static void vectors(const char *path) {
             ++nl;
         }
     }
-    CHECK(feof(f) && !ferror(f) && nv == 15 && np == 5 && nl == 14);
+    CHECK(feof(f) && !ferror(f) && nv == 15 && np == 5 && nl == 14 && nd == 1);
     fclose(f);
 }
 
@@ -179,6 +221,7 @@ static void check_link(const island_t *a, const island_t *b) {
     if (gap < 8 || gap > 52 || abs(y1 - y2) > 16)
         fprintf(stderr, "seed %u link %td to %td gap %d eyes %d %d bases %d %d biomes %d %d\n",
                 g_world.seed, a-g_world.islands, b-g_world.islands, gap, y1, y2, a->top, b->top, a->biome, b->biome);
+    CHECK((VIEW_RADIUS - 1) * 16 >= 64);
     CHECK(gap >= 8 && gap <= 52 && abs(y1 - y2) <= 16);
     for (int k = start; k <= end; ++k) {
         int y = y1 + (y2 - y1) * (k - start) / (end - start);
@@ -480,6 +523,7 @@ static void check_edits(void) {
 }
 
 int main(int argc, char **argv) {
+    strings();
     vectors(argc > 1 ? argv[1] : "tests/vectors.txt");
     for (int i = 0; i < 1000000; ++i) {
         check_varint((int32_t)random32(), NULL, 0);
@@ -493,6 +537,6 @@ int main(int argc, char **argv) {
     check_layouts();
     check_phases();
     check_world();
-    puts("34 Lean vectors, 1M VarInts, 1M positions and world checks passed");
+    puts("35 Lean vectors, 1M VarInts, 1M positions and world checks passed");
     return 0;
 }

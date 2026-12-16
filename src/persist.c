@@ -1,13 +1,17 @@
 #include <string.h>
+#include <stddef.h>
 #include "persist.h"
 #include "world.h"
 #include "edits.h"
 #include "net.h"
 
-#define SAVE_DEBOUNCE_MS  5000
-#define SAVE_MAX_DELAY_MS 60000   // bounds flash wear under continuous editing
+#define SAVE_DEBOUNCE_MS  10000
+#define SAVE_MAX_DELAY_MS 300000
+#define SAVE_FAILURE_LIMIT 5
 
 static bool     s_dirty;
+static unsigned s_failures;
+static uint32_t s_last_failure;
 static uint32_t s_dirty_since, s_last_edit, s_serial;
 
 uint32_t persist_crc32(uint32_t crc, const void *data, uint32_t len) {
@@ -20,25 +24,37 @@ uint32_t persist_crc32(uint32_t crc, const void *data, uint32_t len) {
     return ~c;
 }
 
+uint32_t persist_header_crc(const persist_hdr_t *h) {
+    return persist_crc32(0, h, offsetof(persist_hdr_t, crc));
+}
+
+bool persist_compatible(const persist_hdr_t *h) {
+    return h->magic == PERSIST_MAGIC && h->version == PERSIST_VERSION &&
+           h->seed == g_world.seed && h->gen_ver == WORLDGEN_VERSION &&
+           h->dir_n <= EDIT_MAX_CHUNKS && h->rec_n <= EDIT_MAX_RECORDS;
+}
+
+bool persist_read_only(void) { return s_failures >= SAVE_FAILURE_LIMIT; }
+
 bool persist_load(void) {
+    s_dirty = false;
+    s_serial = s_failures = 0;
     persist_hdr_t h;
     edits_clear();
     if (!persist_backend_read(&h, g_edit_dir, sizeof(g_edit_dir), g_edit_rec, sizeof(g_edit_rec)))
         return false;
     s_serial = h.serial;
-    if (h.seed != g_world.seed || h.gen_ver != WORLDGEN_VERSION) {
-        LOG("[persist] save is for another world/generator, starting fresh\n");
-        return false;
-    }
     g_edit_dir_n = h.dir_n;
     g_edit_rec_n = h.rec_n;
     if (!edits_valid()) { edits_clear(); LOG("[persist] save failed validation\n"); return false; }
+    memcpy(g_world.phase, h.phase, sizeof h.phase);
     LOG("[persist] loaded %d edits\n", g_edit_rec_n);
     return true;
 }
 
 bool persist_save(void) {
-    persist_hdr_t h;
+    if (persist_read_only()) return false;
+    persist_hdr_t h = {0};
     uint32_t na = (uint32_t)g_edit_dir_n * sizeof(edit_chunk_t);
     uint32_t nb = (uint32_t)g_edit_rec_n * sizeof(uint32_t);
     h.magic = PERSIST_MAGIC;
@@ -48,12 +64,20 @@ bool persist_save(void) {
     h.gen_ver = WORLDGEN_VERSION;
     h.seed = g_world.seed;
     h.serial = ++s_serial;
-    h.crc = persist_crc32(persist_crc32(0, g_edit_dir, na), g_edit_rec, nb);
+    memcpy(h.phase, g_world.phase, sizeof h.phase);
+    h.crc = persist_crc32(persist_crc32(persist_header_crc(&h), g_edit_dir, na), g_edit_rec, nb);
     uint32_t t = net_millis();
     bool ok = persist_backend_write(&h, g_edit_dir, na, g_edit_rec, nb);
     LOG("[persist] saved %d edits in %lu ms%s\n", g_edit_rec_n,
         (unsigned long)(net_millis() - t), ok ? "" : " (FAILED)");
-    if (ok) s_dirty = false;
+    if (ok) {
+        s_dirty = false;
+        s_failures = 0;
+    } else {
+        s_last_failure = net_millis();
+        ++s_failures;
+        if (persist_read_only()) LOG("[persist] repeated failures, world read-only until restart\n");
+    }
     return ok;
 }
 
@@ -64,7 +88,11 @@ void persist_mark_dirty(void) {
 }
 
 void persist_poll(uint32_t now) {
-    if (!s_dirty) return;
+    if (!s_dirty || persist_read_only()) return;
+    if (s_failures) {
+        if (now - s_last_failure >= (10000u << (s_failures - 1))) persist_save();
+        return;
+    }
     if (now - s_last_edit >= SAVE_DEBOUNCE_MS || now - s_dirty_since >= SAVE_MAX_DELAY_MS)
         persist_save();
 }

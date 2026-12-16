@@ -75,6 +75,8 @@ static void recipes(void) {
     CHECK(!craft_match(inv.grid, 3).item);
     CHECK(inventory_click(&inv, 9, 1, 4));
     CHECK(inv.slots[0].item == I_STONE_AXE);
+    CHECK(!inventory_click(&inv, 0, 0, 4) && inv.grid[1].count == 2);
+    CHECK(!inventory_click(&inv, 0, 1, 4) && inv.grid[1].count == 2);
     CHECK(inventory_click(&inv, 0, 0, 0));
     CHECK(inv.cursor.item == I_STONE_AXE && inv.grid[1].count == 1);
     CHECK(inventory_click(&inv, 0, 0, 0) && inv.grid[1].count == 1);
@@ -109,8 +111,10 @@ static uint32_t random32(void) {
 
 static int total(inventory_t *inv) {
     int n = 0;
-    for (int i = 1; i <= SLOT_COUNT; ++i) {
-        stack_t s = i == SLOT_COUNT ? inv->cursor : *inventory_slot(inv, i);
+    // Include hidden personal grid, armor and offhand even at the table.
+    for (int i = 1; i <= SLOT_COUNT + 9; ++i) {
+        stack_t s = i < SLOT_COUNT ? inv->slots[i] :
+                    i == SLOT_COUNT ? inv->cursor : inv->grid[i - SLOT_COUNT - 1];
         CHECK((s.item == 0) == (s.count == 0) && s.count <= stack_limit(s.item));
         n += s.count;
     }
@@ -131,14 +135,34 @@ static void anti_dupe(void) {
         for (int i = 0; i < 500; ++i) {
             int mode = modes[random32()%7];
             int slot = random32() % 50;
-            inventory_click(&inv, slot == 49 ? -999 : slot, random32() % (mode == 2 ? 9 : 2), mode);
+            int button = random32() % (mode == 2 ? 9 : 2);
+            int dropped = 0;
+            if (mode == 0 && slot == 49)
+                dropped = button ? !!inv.cursor.count : inv.cursor.count;
+            if (mode == 4 && slot > 0 && slot < SLOT_COUNT && !inv.cursor.count) {
+                int n = inventory_slot(&inv, slot)->count;
+                dropped = button ? n : !!n;
+            }
+            inventory_click(&inv, slot == 49 ? -999 : slot, button, mode);
             int after = total(&inv);
-            CHECK(after <= before);
+            CHECK(after == before - dropped);
             before = after;
         }
         inventory_close(&inv);
-        CHECK(total(&inv) <= before);
+        CHECK(total(&inv) == before);
     }
+}
+
+static void full_table(void) {
+    inventory_t inv = {.window = 1};
+    for (int i = MAIN; i < OFFHAND; ++i) inv.slots[i] = (stack_t){I_DIRT,64};
+    for (int i = 0; i < 5; ++i) inv.grid[i] = (stack_t){I_STONE_AXE,1};
+    inv.cursor = (stack_t){I_APPLE,1};
+    CHECK(!inventory_close(&inv) && inv.window && inv.grid[4].count && inv.cursor.item == I_APPLE);
+    inv.slots[MAIN] = (stack_t){0};
+    CHECK(inventory_close(&inv) && !inv.window && inv.cursor.item == I_APPLE);
+    CHECK(inv.slots[MAIN].item == I_STONE_AXE && total(&inv) == 35*64 + 6);
+    CHECK(inventory_close(&inv) && total(&inv) == 35*64 + 6);
 }
 
 static void mining(void) {
@@ -169,14 +193,15 @@ static void damage(void) {
     CHECK(!life_move(&l, 119, false, false));
     CHECK(!life_move(&l, 117, true, false) && l.health == 20);
     CHECK(!life_move(&l, 119.1, false, false));
-    CHECK(life_move(&l, 110, true, false) && l.health == 13);
-    CHECK(!life_move(&l, 110, true, false) && l.health == 13);
+    CHECK(life_move(&l, 110, true, false) == 7);
+    CHECK(!life_move(&l, 110, true, false) && l.health == 20);
     CHECK(!life_move(&l, 105, false, false));
-    CHECK(life_move(&l, 80, true, false) && !l.health);
+    CHECK(life_move(&l, 80, true, false) == 20);
+    l.health = 0;
     CHECK(!life_move(&l, 100, true, false) && !l.health);
     life_spawn(&l, 120);
     CHECK(l.health == 20 && !life_move(&l, -20, false, true));
-    CHECK(life_move(&l, -20, false, false) && !l.health);
+    CHECK(life_move(&l, -20, false, false) == 20);
     life_spawn(&l, 120);
     CHECK(l.health == 20 && l.grounded && l.peak == 120);
 }
@@ -185,6 +210,7 @@ int main(void) {
     clicks();
     recipes();
     anti_dupe();
+    full_table();
     mining();
     damage();
     puts("Survival checks passed, including 100000 random clicks");

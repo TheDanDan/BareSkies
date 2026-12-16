@@ -20,4 +20,4 @@ cmake --build build_verify --target bareskies_tests
 ctest --test-dir build_verify --output-on-failure
 ```
 
-The host tests use the committed fixtures and can run without Lean. After changing the model, regenerate them in Bash with `(cd verify && lake exe vectors > ../tests/vectors.txt)` and review the diff. Records use decimal fields. V stores a UInt32, byte count and bytes. P stores x, y, z and the packed word. L stores width, long index and word for the deterministic sequence in [Vectors.lean](Vectors.lean).
+The host tests use the committed fixtures and can run without Lean. After changing the model, regenerate them in Bash with `(cd verify && lake exe vectors > ../tests/vectors.txt)` and review the diff. Records use decimal fields. D stores the direct palette width and maximum state ID for comparison with the generated C header. V stores a UInt32, byte count and bytes. P stores x, y, z and the packed word. L stores width, long index and word for the deterministic sequence in [Vectors.lean](Vectors.lean).

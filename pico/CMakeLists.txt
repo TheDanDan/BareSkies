@@ -21,6 +21,14 @@ target_include_directories(bareskies PRIVATE ${ROOT}/include ${CMAKE_CURRENT_LIS
 target_compile_definitions(bareskies PRIVATE PLATFORM_PICO)
 target_link_libraries(bareskies pico_stdlib pico_unique_id hardware_flash tinyusb_device tinyusb_board)
 target_compile_options(bareskies PRIVATE -O2 -Wall -Wno-unused-parameter)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(bareskies PRIVATE -fstack-usage)
+    # Core 0 has 2 KiB for the entire call chain. Catch large scratch buffers
+    # returning to application frames without imposing a limit on SDK code.
+    set_source_files_properties(${ROOT}/src/server.c ${ROOT}/src/inventory.c
+        ${ROOT}/src/mcbuf.c net_usb.c persist_flash.c
+        PROPERTIES COMPILE_OPTIONS "-Werror=stack-usage=256")
+endif()
 pico_enable_stdio_usb(bareskies 0)
 pico_enable_stdio_uart(bareskies 0)
 pico_add_extra_outputs(bareskies)
