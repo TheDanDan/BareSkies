@@ -9,6 +9,31 @@ Then connect Minecraft 1.21.8 to localhost (or use --lan to accept LAN clients).
 Device log lines are printed here.
 """
 import argparse, queue, socket, struct, sys, threading, time
+
+TRACE = None   # file object when --trace is given
+
+
+class Tracer:
+    """Splits a byte stream into length-prefixed packets and logs each one (debugging aid)."""
+    def __init__(self, tag):
+        self.tag, self.buf = tag, bytearray()
+
+    def feed(self, data):
+        if not TRACE:
+            return
+        self.buf += data
+        while True:
+            n, shift, i = 0, 0, 0
+            while i < len(self.buf) and i < 5:
+                b = self.buf[i]; n |= (b & 0x7F) << shift; shift += 7; i += 1
+                if not b & 0x80:
+                    break
+            else:
+                return
+            if i == 0 or len(self.buf) < i + n:
+                return
+            body = bytes(self.buf[i:i + n]); del self.buf[:i + n]
+            TRACE.write(f"{time.time():.3f} {self.tag} len={n} {body[:48].hex()}\n"); TRACE.flush()
 import serial, serial.tools.list_ports
 
 MAGIC = 0xB5
@@ -32,6 +57,7 @@ class Client:
     def __init__(self, sock):
         self.sock = sock
         self.out = queue.Queue(maxsize=256)  # <= 256 KiB per client
+        self.trace_c2s, self.trace_s2c = Tracer("C>S"), Tracer("S>C")
 
 
 class Bridge:
@@ -113,6 +139,8 @@ class Bridge:
                 self.stats["rx"] += len(payload)
                 try:
                     # Queue EOF behind any pending final response (e.g. pong).
+                    if t == F_DATA:
+                        client.trace_s2c.feed(payload)
                     client.out.put_nowait(payload if t == F_DATA else None)
                 except queue.Full:
                     self.drop(c, client, notify=True)
@@ -163,6 +191,7 @@ class Bridge:
                     if self.clients[c] is not client:
                         return
                     self.stats["tx"] += len(d)
+                    client.trace_c2s.feed(d)
                     try:
                         self.frame(F_DATA, c, d)
                     except OSError:
@@ -203,7 +232,11 @@ def main():
     ap.add_argument("--port")
     ap.add_argument("--listen", type=int, default=25565)
     ap.add_argument("--lan", action="store_true", help="listen on all interfaces")
+    ap.add_argument("--trace", help="log every packet (both directions, first 48 bytes) to this file")
     a = ap.parse_args()
+    global TRACE
+    if a.trace:
+        TRACE = open(a.trace, "w")
     port = a.port
     t0 = time.time()
     while not port and time.time() - t0 < 15:
