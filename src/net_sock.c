@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdint.h>
+#include <time.h>
 #include "net.h"
 #include "config.h"
 
@@ -59,6 +61,13 @@ uint32_t net_micros(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)(ts.tv_sec * 1000000u + ts.tv_nsec / 1000u);
 #endif
+}
+
+uint32_t net_random32(void) {
+    static uint32_t x;
+    x ^= (uint32_t)time(NULL) ^ net_micros() ^ (uint32_t)(uintptr_t)&x;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x;
 }
 
 void net_sleep_ms(uint32_t ms) {

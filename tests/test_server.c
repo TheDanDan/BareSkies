@@ -25,7 +25,9 @@ uint32_t net_micros(void) { return us += 10000; }
 void log_printf(const char *fmt, ...) {}
 void net_flush(int c) {}
 void net_close(int c) { ++closed[c]; }
-bool persist_load(void) { return false; }
+bool persist_load(uint32_t *seed, uint8_t *phase) { (void)seed; (void)phase; return false; }
+uint32_t net_random32(void) { return WORLD_SEED; }
+bool persist_save(void) { return true; }
 void persist_poll(uint32_t now) {}
 void persist_mark_dirty(void) {}
 bool persist_read_only(void) { return false; }

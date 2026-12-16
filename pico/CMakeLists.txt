@@ -19,7 +19,7 @@ add_executable(bareskies
     net_usb.c usb_descriptors.c persist_flash.c)
 target_include_directories(bareskies PRIVATE ${ROOT}/include ${CMAKE_CURRENT_LIST_DIR})
 target_compile_definitions(bareskies PRIVATE PLATFORM_PICO)
-target_link_libraries(bareskies pico_stdlib pico_unique_id hardware_flash tinyusb_device tinyusb_board)
+target_link_libraries(bareskies pico_stdlib pico_unique_id pico_rand hardware_flash tinyusb_device tinyusb_board)
 target_compile_options(bareskies PRIVATE -O2 -Wall -Wno-unused-parameter)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_compile_options(bareskies PRIVATE -fstack-usage)

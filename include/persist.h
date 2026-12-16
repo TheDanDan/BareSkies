@@ -21,7 +21,8 @@ typedef struct {
 #define PERSIST_MAGIC   0x594B5342u
 #define PERSIST_VERSION 3
 
-bool persist_load(void);
+// Newest compatible save of ANY seed: returns its seed and island phases (edits go to edits.h).
+bool persist_load(uint32_t *seed_out, uint8_t *phase_out);
 void persist_mark_dirty(void);
 void persist_poll(uint32_t now);  // saves after edits settle (debounced)
 bool persist_read_only(void);

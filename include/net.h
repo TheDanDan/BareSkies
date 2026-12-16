@@ -15,6 +15,7 @@ void     net_flush(int conn);
 void     net_close(int conn);
 uint32_t net_millis(void);
 uint32_t net_micros(void);
+uint32_t net_random32(void);   // non-deterministic (hardware RNG on Pico)
 void     net_sleep_ms(uint32_t ms);
 
 // Implemented by the server core.

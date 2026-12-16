@@ -10,6 +10,7 @@
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
 #include "hardware/clocks.h"
+#include "pico/rand.h"
 #include "hardware/vreg.h"
 #include "tusb.h"
 #include "net.h"
@@ -32,6 +33,7 @@ void platform_init(void) {
 
 uint32_t net_millis(void) { return to_ms_since_boot(get_absolute_time()); }
 uint32_t net_micros(void) { return time_us_32(); }
+uint32_t net_random32(void) { return get_rand_32(); }
 
 void net_sleep_ms(uint32_t ms) {
     uint32_t end = net_millis() + ms;

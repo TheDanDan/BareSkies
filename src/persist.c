@@ -28,27 +28,32 @@ uint32_t persist_header_crc(const persist_hdr_t *h) {
     return persist_crc32(0, h, offsetof(persist_hdr_t, crc));
 }
 
+static bool s_any_seed;   // while loading at boot: adopt the saved world's seed
+
 bool persist_compatible(const persist_hdr_t *h) {
     return h->magic == PERSIST_MAGIC && h->version == PERSIST_VERSION &&
-           h->seed == g_world.seed && h->gen_ver == WORLDGEN_VERSION &&
+           (s_any_seed || h->seed == g_world.seed) && h->gen_ver == WORLDGEN_VERSION &&
            h->dir_n <= EDIT_MAX_CHUNKS && h->rec_n <= EDIT_MAX_RECORDS;
 }
 
 bool persist_read_only(void) { return s_failures >= SAVE_FAILURE_LIMIT; }
 
-bool persist_load(void) {
+bool persist_load(uint32_t *seed_out, uint8_t *phase_out) {
     s_dirty = false;
     s_serial = s_failures = 0;
     persist_hdr_t h;
     edits_clear();
-    if (!persist_backend_read(&h, g_edit_dir, sizeof(g_edit_dir), g_edit_rec, sizeof(g_edit_rec)))
-        return false;
+    s_any_seed = true;
+    bool found = persist_backend_read(&h, g_edit_dir, sizeof(g_edit_dir), g_edit_rec, sizeof(g_edit_rec));
+    s_any_seed = false;
+    if (!found) return false;
     s_serial = h.serial;
     g_edit_dir_n = h.dir_n;
     g_edit_rec_n = h.rec_n;
     if (!edits_valid()) { edits_clear(); LOG("[persist] save failed validation\n"); return false; }
-    memcpy(g_world.phase, h.phase, sizeof h.phase);
-    LOG("[persist] loaded %d edits\n", g_edit_rec_n);
+    *seed_out = h.seed;
+    memcpy(phase_out, h.phase, sizeof h.phase);
+    LOG("[persist] loaded world %lu with %d edits\n", (unsigned long)h.seed, g_edit_rec_n);
     return true;
 }
 

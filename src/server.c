@@ -744,6 +744,17 @@ static void handle_command(int c, const char *cmd) {
         wb_i64(w, s_world_age + s_time_offset);
         wb_bool(w, true);
         pk_broadcast(-1);
+    } else if (!strcmp(cmd, "newworld confirm")) {
+        uint32_t seed = net_random32() | 1u;
+        LOG("[world] %s generated a new world (seed %lu)\n", p->name, (unsigned long)seed);
+        edits_clear();
+        world_init(seed);
+        persist_save();
+        for (int i = 0; i < MAX_CONNS; i++)
+            if (s_conn[i].used && s_conn[i].state == ST_PLAY) kick(i, "A new sky was created. Rejoin to explore it!");
+        return;
+    } else if (!strcmp(cmd, "newworld")) {
+        system_chat(c, "\u00a7cThis deletes the world and every build. Type /newworld confirm to do it.");
     } else if (!strcmp(cmd, "perf")) {
         chunk_stats_t *s = &g_chunk_stats;
         uint32_t n = s->chunks ? s->chunks : 1;
@@ -753,7 +764,7 @@ static void handle_command(int c, const char *cmd) {
         system_chat(c, buf);
         LOG("[perf] %s\n", buf + 3);
     } else {
-        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed /perf /gamemode survival|creative");
+        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed /perf /gamemode survival|creative /newworld");
     }
 }
 
@@ -1208,8 +1219,15 @@ static void sync_movement(int c) {
 void server_init(void) {
     memset(s_conn, 0, sizeof(s_conn));
     build_spiral();
-    world_init(WORLD_SEED);
-    persist_load();
+    // Reuse the saved world if there is one; otherwise roll a random seed and save it at once,
+    // so the world survives reboots even before anyone builds.
+    uint32_t seed;
+    uint8_t phase[sizeof g_world.phase];
+    bool loaded = persist_load(&seed, phase);
+    if (!loaded) seed = net_random32() | 1u;
+    world_init(seed);
+    if (loaded) memcpy(g_world.phase, phase, sizeof phase);
+    else persist_save();
     LOG("[BareSkies] world seed %lu: %d islands, spawn %ld %ld %ld\n",
         (unsigned long)g_world.seed, g_world.island_count,
         (long)g_world.spawn_x, (long)g_world.spawn_y, (long)g_world.spawn_z);

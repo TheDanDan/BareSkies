@@ -1,3 +1,4 @@
+#include <string.h>
 // Runs in an isolated CTest directory. Exercise real replacement, then
 // simulate failure at the OS call and verify that the last save survives.
 #include <stdlib.h>
@@ -28,6 +29,14 @@ void server_on_close(int c) {}
 void server_on_data(int c, const uint8_t *p, int n) {}
 world_t g_world;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+static bool load(void) {   // boot-style load: adopt the saved world's seed and phases
+    uint32_t s; uint8_t ph[sizeof g_world.phase];
+    if (!persist_load(&s, ph)) return false;
+    g_world.seed = s; memcpy(g_world.phase, ph, sizeof ph);
+    return true;
+}
+
 int main(void) {
     g_world.seed = WORLD_SEED;
     CHECK(persist_save());
@@ -36,8 +45,9 @@ int main(void) {
     fail = true;
     g_world.phase[2] = 0;
     CHECK(!persist_save());
-    CHECK(persist_load() && g_world.phase[2] && edits_get(3, 5, 7) == 9);
+    CHECK(load() && g_world.phase[2] && edits_get(3, 5, 7) == 9);
+    // A different running seed doesn't matter at boot: the saved world (and its seed) is adopted.
     ++g_world.seed;
-    CHECK(!persist_load());
+    CHECK(load() && g_world.seed == WORLD_SEED);
     return 0;
 }
