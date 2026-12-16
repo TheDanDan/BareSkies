@@ -11,6 +11,7 @@
 #define PKT_CHUNK_DATA 0x27
 
 chunk_stats_t g_chunk_stats;
+int g_light_mode = 1;   // client renders unsent sky light as full-bright (verified with vanilla 1.21.8)
 static chunkgen_t s_gen;
 static uint16_t   s_sec[4096];
 static uint16_t   s_pal[256];
@@ -223,7 +224,7 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
     // Sections outside are left unsent; the client treats them as open sky (15).
     uint32_t sky_mask = 0;
     int sky_count = 0;
-    if (lo >= 0) {
+    if (lo >= 0 && g_light_mode == 0) {
         int top = hi + 2 < WORLD_SECTIONS + 1 ? hi + 2 : WORLD_SECTIONS + 1;  // light index
         for (int li = lo + 1; li <= top; li++) { sky_mask |= 1u << li; sky_count++; }
     }

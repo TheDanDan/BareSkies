@@ -455,6 +455,13 @@ static void handle_command(int c, const char *cmd) {
             const island_t *is = &g_world.islands[i];
             teleport(c, is->x + 0.5, is->top + 12, is->z + 0.5, p->yaw, p->pitch);
         } else system_chat(c, "\u00a7cUsage: /island <number>");
+    } else if (!strncmp(cmd, "lightmode ", 10)) {
+        g_light_mode = cmd[10] == '1' ? 1 : 0;
+        g_chunk_stats = (chunk_stats_t){0};
+        memset(p->sent, 0, sizeof(p->sent));      // resend every chunk with the new mode
+        snprintf(buf, sizeof(buf), "\u00a77Light mode %d: %s", g_light_mode,
+                 g_light_mode ? "no light data" : "full-bright sky light");
+        system_chat(c, buf);
     } else if (!strcmp(cmd, "perf")) {
         chunk_stats_t *s = &g_chunk_stats;
         uint32_t n = s->chunks ? s->chunks : 1;

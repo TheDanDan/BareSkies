@@ -6,3 +6,4 @@ tools/package-lock.json
 .backup/
 *.uf2
 world.bin
+bridge.log
