@@ -18,3 +18,11 @@ target_compile_options(bareskies PRIVATE
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug)
 endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(bareskies_tests tests/test_core.c src/mcbuf.c src/world.c src/gen_data.c)
+    target_include_directories(bareskies_tests PRIVATE include)
+    target_compile_definitions(bareskies_tests PRIVATE PLATFORM_PC)
+    add_test(NAME bareskies_core COMMAND bareskies_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors.txt")
+endif()
