@@ -14,9 +14,10 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 - Creative building: break and place any block. Edits are kept as a delta list on top of the seed.
 - Multiplayer: up to 4 players see each other move, plus chat and tab list
 - Commands: `/spawn`, `/islands`, `/island <n>`, `/seed`
+- Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
 - Chunk streaming around each player, keep-alive, and falling into the void sends you back to spawn
 
-Resources on the Pico: about 110 KB of flash and 57 KB of static RAM.
+Resources on the Pico: about 112 KB of flash and 79 KB of static RAM. A chunk takes about 9 ms to generate and send (`/perf`).
 
 ## Running on a Pico
 
@@ -51,6 +52,17 @@ It logs in, decodes every chunk, checks the terrain, digs a block and runs comma
 
 ```sh
 cd tools && npm install && node test_bot.js 127.0.0.1 25565
+```
+
+## Verification
+
+`verify/` is a Lean 4 project. It proves the wire-format math: VarInt round-trip, length and prefix safety, block-position packing, paletted-container and heightmap bit-packing, and palette width selection.
+It also generates test vectors, which `tests/test_core.c` checks against the C implementation. That test also fuzzes the encoders and checks that worldgen is deterministic and that the edit table behaves correctly.
+See [verify/README.md](verify/README.md).
+
+```sh
+cd verify && lake build                  # proofs
+ctest --test-dir build_pc                # C tests (vectors, fuzz, worldgen, edits)
 ```
 
 ## Layout

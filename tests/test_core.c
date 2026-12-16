@@ -22,8 +22,10 @@ bool net_send(int conn, const void *data, int len) {
     return true;
 }
 
+uint32_t net_micros(void) { return 0; }
+
 static void check_long(int b, int l, uint64_t expected) {
-    out_t out = {.ok = true};
+    out_t out = {.buf = s_stage, .cap = (int)sizeof s_stage, .ok = true};
     captured = 0;
     int count, offset;
     if (b == HM_BPE) {
