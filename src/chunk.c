@@ -13,7 +13,7 @@
 #define PKT_CHUNK_DATA 0x27
 
 chunk_stats_t g_chunk_stats;
-int g_light_mode = 0;   // 1 (no light data) renders dark on a fresh join: the client does NOT default to full-bright
+int g_light_mode = 1;   // no light data: with ambient_light 1.0 the client renders full-bright (verify with a fresh join)
 static chunkgen_t s_gen;
 static uint16_t   s_sec[4096];
 static uint16_t   s_pal[256];
