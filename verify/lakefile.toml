@@ -1,0 +1,9 @@
+name = "bareskies"
+defaultTargets = ["Model", "vectors"]
+
+[[lean_lib]]
+name = "Model"
+
+[[lean_exe]]
+name = "vectors"
+root = "Vectors"
