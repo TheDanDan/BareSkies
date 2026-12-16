@@ -23,3 +23,11 @@ target_compile_options(bareskies PRIVATE -O2 -Wall -Wno-unused-parameter)
 pico_enable_stdio_usb(bareskies 0)
 pico_enable_stdio_uart(bareskies 0)
 pico_add_extra_outputs(bareskies)
+
+find_program(BARESKIES_SIZE NAMES arm-none-eabi-size HINTS ${PICO_TOOLCHAIN_PATH}/bin)
+# Size budget: firmware <= 256 KB flash, gameplay static RAM <= 140 KB
+# (reserves ~350 KB flash / ~50 KB RAM for Wi-Fi, >= 40 KB RAM for polish).
+add_custom_command(TARGET bareskies POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DSIZE_TOOL=${BARESKIES_SIZE} -DELF=$<TARGET_FILE:bareskies>
+            -DFLASH_BUDGET=262144 -DRAM_BUDGET=143360 -P ${CMAKE_CURRENT_LIST_DIR}/check_size.cmake
+    VERBATIM)
