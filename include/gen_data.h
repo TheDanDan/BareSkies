@@ -5,7 +5,7 @@
 #define MC_MAX_STATE_ID 27945
 #define MC_DIRECT_BPE 15   // bits per entry for direct block palettes
 #define MC_ENTITY_PLAYER 149
-#define MC_BIOME_COUNT 5
+#define MC_BIOME_COUNT 13
 
 // Network biome ids (registry order)
 #define BIOME_PLAINS 0
@@ -13,6 +13,14 @@
 #define BIOME_DESERT 2
 #define BIOME_SNOWY_PLAINS 3
 #define BIOME_CHERRY_GROVE 4
+#define BIOME_BIRCH_FOREST 5
+#define BIOME_DARK_FOREST 6
+#define BIOME_SAVANNA 7
+#define BIOME_BADLANDS 8
+#define BIOME_JUNGLE 9
+#define BIOME_MUSHROOM_FIELDS 10
+#define BIOME_LUSH_CAVES 11
+#define BIOME_ICE_SPIKES 12
 
 // Block state ids (internal palette)
 #define B_AIR                      0  // minecraft:air
@@ -34,13 +42,38 @@
 #define B_GOLD_ORE               129  // minecraft:gold_ore
 #define B_DIAMOND_ORE           4338  // minecraft:diamond_ore
 #define B_OAK_LOG                137  // minecraft:oak_log
-#define B_OAK_LEAVES             253  // minecraft:oak_leaves
 #define B_BIRCH_LOG              143  // minecraft:birch_log
-#define B_BIRCH_LEAVES           309  // minecraft:birch_leaves
 #define B_SPRUCE_LOG             140  // minecraft:spruce_log
-#define B_SPRUCE_LEAVES          281  // minecraft:spruce_leaves
 #define B_CHERRY_LOG             152  // minecraft:cherry_log
+#define B_DARK_OAK_LOG           155  // minecraft:dark_oak_log
+#define B_ACACIA_LOG             149  // minecraft:acacia_log
+#define B_JUNGLE_LOG             146  // minecraft:jungle_log
+#define B_OAK_LEAVES             253  // minecraft:oak_leaves
+#define B_BIRCH_LEAVES           309  // minecraft:birch_leaves
+#define B_SPRUCE_LEAVES          281  // minecraft:spruce_leaves
 #define B_CHERRY_LEAVES          393  // minecraft:cherry_leaves
+#define B_DARK_OAK_LEAVES        421  // minecraft:dark_oak_leaves
+#define B_ACACIA_LEAVES          365  // minecraft:acacia_leaves
+#define B_JUNGLE_LEAVES          337  // minecraft:jungle_leaves
+#define B_MYCELIUM              7641  // minecraft:mycelium
+#define B_MUSHROOM_STEM         6920  // minecraft:mushroom_stem
+#define B_RED_MUSHROOM_BLOCK    6856  // minecraft:red_mushroom_block
+#define B_BROWN_MUSHROOM_BLOCK  6792  // minecraft:brown_mushroom_block
+#define B_RED_MUSHROOM          2136  // minecraft:red_mushroom
+#define B_BROWN_MUSHROOM        2135  // minecraft:brown_mushroom
+#define B_MOSS_BLOCK           25935  // minecraft:moss_block
+#define B_AZALEA               25884  // minecraft:azalea
+#define B_FLOWERING_AZALEA     25885  // minecraft:flowering_azalea
+#define B_PODZOL                  13  // minecraft:podzol
+#define B_RED_SAND               123  // minecraft:red_sand
+#define B_TERRACOTTA           11633  // minecraft:terracotta
+#define B_WHITE_TERRACOTTA     10165  // minecraft:white_terracotta
+#define B_ORANGE_TERRACOTTA    10166  // minecraft:orange_terracotta
+#define B_RED_TERRACOTTA       10179  // minecraft:red_terracotta
+#define B_YELLOW_TERRACOTTA    10169  // minecraft:yellow_terracotta
+#define B_LILY_OF_THE_VALLEY    2134  // minecraft:lily_of_the_valley
+#define B_VINE                  7103  // minecraft:vine
+#define B_GLOW_LICHEN           7175  // minecraft:glow_lichen
 #define B_SHORT_GRASS           2048  // minecraft:short_grass
 #define B_FERN                  2049  // minecraft:fern
 #define B_DANDELION             2121  // minecraft:dandelion
@@ -79,8 +112,8 @@
 
 // Pre-framed configuration packets (length-prefixed, ready to send)
 extern const uint8_t GEN_KNOWN_PACKS[25];
-extern const uint8_t GEN_REGISTRIES[2089];
-extern const uint8_t GEN_TAGS[2337];
+extern const uint8_t GEN_REGISTRIES[2264];
+extern const uint8_t GEN_TAGS[2348];
 
 // Sorted (item id, block state) pairs
 typedef struct { uint16_t item; uint16_t state; } item_block_t;

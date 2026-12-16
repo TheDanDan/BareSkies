@@ -48,6 +48,14 @@ static void clicks(void) {
 
 static void recipes(void) {
     stack_t g[9] = {0};
+    const int logs[] = { I_DARK_OAK_LOG, I_ACACIA_LOG, I_JUNGLE_LOG };
+    const int planks[] = { I_DARK_OAK_PLANKS, I_ACACIA_PLANKS, I_JUNGLE_PLANKS };
+    for (int i = 0; i < 3; ++i) {
+        g[0] = (stack_t){logs[i], 1};
+        stack_t made = craft_match(g, 2);
+        CHECK(made.item == planks[i] && made.count == 4);
+    }
+    g[0] = (stack_t){0};
     g[3] = (stack_t){I_BIRCH_LOG, 1};
     CHECK(craft_match(g, 2).item == I_BIRCH_PLANKS);
     g[1] = (stack_t){I_OAK_PLANKS, 1};

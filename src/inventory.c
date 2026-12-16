@@ -32,6 +32,9 @@ static const recipe_t recipes[] = {
     { I_BIRCH_PLANKS, 4, 1,1, {I_BIRCH_LOG} },
     { I_SPRUCE_PLANKS, 4, 1,1, {I_SPRUCE_LOG} },
     { I_CHERRY_PLANKS, 4, 1,1, {I_CHERRY_LOG} },
+    { I_DARK_OAK_PLANKS, 4, 1,1, {I_DARK_OAK_LOG} },
+    { I_ACACIA_PLANKS, 4, 1,1, {I_ACACIA_LOG} },
+    { I_JUNGLE_PLANKS, 4, 1,1, {I_JUNGLE_LOG} },
     { S, 4, 1,2, {P,P} },
     { I_CRAFTING_TABLE, 1, 2,2, {P,P,P,P} },
     { I_WOODEN_PICKAXE, 1, 3,3, {P,P,P, 0,S,0, 0,S,0} },
@@ -53,7 +56,8 @@ static const recipe_t recipes[] = {
 static bool ingredient(uint16_t want, uint16_t item) {
     if (want != P) return want == item;
     return item == I_OAK_PLANKS || item == I_BIRCH_PLANKS ||
-           item == I_SPRUCE_PLANKS || item == I_CHERRY_PLANKS;
+           item == I_SPRUCE_PLANKS || item == I_CHERRY_PLANKS ||
+           item == I_DARK_OAK_PLANKS || item == I_ACACIA_PLANKS || item == I_JUNGLE_PLANKS;
 }
 #undef P
 

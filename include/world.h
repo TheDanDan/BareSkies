@@ -7,8 +7,12 @@
 #include "config.h"
 
 // Bump whenever generation changes: saves made by another version are discarded.
-#define WORLDGEN_VERSION 2
+#define WORLDGEN_VERSION 3
 #define ISLAND_LANDING_RISE 4 // level 3x3 centre above the surface base
+
+enum { RIDGE, MESA, PLATEAU, SPIRES, CRESCENT, SHAPE_COUNT };
+#define MAX_LOBES 7
+#define GROTTO_SHAFT_X 3   // entrance offset from the chamber centre
 
 typedef struct {
     int8_t dx, dz;
@@ -24,9 +28,10 @@ typedef struct {
     uint8_t biome;       // network biome id (BIOME_*)
     uint8_t parent;      // visible neighbour toward home (0 for home)
     uint8_t lobe_count;
-    lobe_t lobes[4];
-    int8_t peak_x, peak_z; // underside offset
-    uint8_t spire;
+    uint8_t shape;
+    lobe_t lobes[MAX_LOBES];
+    int8_t peak_x, peak_z; // grotto centre relative to the landing
+    uint8_t spire;         // extra keel depth, zero if there is no grotto
 } island_t;
 
 typedef struct {
@@ -68,6 +73,8 @@ typedef struct {
     uint8_t  biome[256];
     uint8_t  surface[256]; // phase-dependent material region
     uint8_t  grotto[256];  // horizontal distance squared to cavity, or 255
+    uint8_t  base[256];  // reference level for the cave and strata
+    uint8_t  water[256]; // pond depth
     uint8_t  edge[256];  // 0 at island centre .. 255 at the rim
     uint8_t  chunk_biome;
     int16_t  min_y, max_y;   // vertical extent of anything in this chunk (incl. trees, edits)

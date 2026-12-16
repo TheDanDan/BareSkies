@@ -138,16 +138,23 @@ static void generate(int cx, int cz, uint16_t *blocks) {
         chunkgen_fill_section(&g, sy, blocks + 4096*sy);
 }
 
-// Probe actual terrain rather than duplicating the generator's distance math.
-// Every terrain column spans its base. Scan from beyond the coast so an
-// outlying satellite, not the first notch, defines the facing edge.
+// Probe actual blocks from beyond the coast, including outlying satellites.
 static int edge_distance(const island_t *a, int dx, int dz, int *eye) {
     for (int k = a->reach; k >= 0; --k) {
         int x = a->x + dx * k, z = a->z + dz * k;
         if (world_get_block(x, a->top, z) == B_AIR) continue;
-        for (int y = a->top + 5; y >= a->top; --y) {
-            int b = world_get_block(x, y, z);
-            if (b == B_GRASS || b == B_GRASS_SNOWY || b == B_SAND) {
+        for (int y = a->top; y <= a->top + 48; ++y) {
+            switch (world_get_block(x, y, z)) {
+            case B_CRIMSON_NYLIUM: case B_WARPED_NYLIUM: case B_SOUL_SAND: case B_SOUL_SOIL:
+                if (world_get_block(x, y + 1, z) == B_SOUL_SOIL ||
+                    world_get_block(x, y + 1, z) == B_SOUL_SAND) continue;
+                *eye = y + 2;
+                return k;
+            case B_GRASS: case B_GRASS_SNOWY: case B_SAND: case B_RED_SAND:
+            case B_MYCELIUM: case B_MOSS_BLOCK: case B_SNOW_BLOCK:
+            case B_COARSE_DIRT: case B_PODZOL: case B_AMETHYST:
+                if (world_get_block(x, y + 1, z) == B_SAND ||
+                    world_get_block(x, y + 1, z) == B_AMETHYST) continue;
                 *eye = y + 2;
                 return k;
             }
@@ -169,6 +176,9 @@ static void check_link(const island_t *a, const island_t *b) {
     int start = edge_distance(a, dx, dz, &y1);
     int end = dist - edge_distance(b, -dx, -dz, &y2);
     int gap = end - start - 1;
+    if (gap < 8 || gap > 52 || abs(y1 - y2) > 16)
+        fprintf(stderr, "seed %u link %td to %td gap %d eyes %d %d bases %d %d biomes %d %d\n",
+                g_world.seed, a-g_world.islands, b-g_world.islands, gap, y1, y2, a->top, b->top, a->biome, b->biome);
     CHECK(gap >= 8 && gap <= 52 && abs(y1 - y2) <= 16);
     for (int k = start; k <= end; ++k) {
         int y = y1 + (y2 - y1) * (k - start) / (end - start);
@@ -183,6 +193,7 @@ static void check_link(const island_t *a, const island_t *b) {
 static void check_layout(void) {
     CHECK(g_world.island_count == ISLAND_COUNT);
     CHECK(g_world.islands[0].biome == BIOME_FOREST);
+    CHECK(g_world.islands[0].spire);
     CHECK(!g_world.islands[0].x && !g_world.islands[0].z);
     CHECK(!g_world.spawn_x && !g_world.spawn_z);
     int y = g_world.spawn_y;
@@ -196,14 +207,21 @@ static void check_layout(void) {
         const island_t *a = &g_world.islands[i];
         CHECK(g_world.phase[i] == 0);
         CHECK(a->top == 112 || a->top == 128 || a->top == 144);
-        CHECK(a->lobe_count >= 2 && a->lobe_count <= 4);
+        CHECK(a->lobe_count >= 2 && a->lobe_count <= MAX_LOBES);
         CHECK(abs(a->x) + a->reach <= WORLD_LIMIT && abs(a->z) + a->reach <= WORLD_LIMIT);
         for (int j = 0; j < a->lobe_count; ++j) {
             const lobe_t *l = &a->lobes[j];
             CHECK(l->radius >= 4 && l->inv_r2 > 0);
-            int r = (17*l->radius + 15) / 16;
+            int r = l->radius + (a->r >= 16 ? 4 : 2);
             CHECK(abs(l->dx) + r <= a->reach && abs(l->dz) + r <= a->reach);
-            CHECK(l->dx*l->dx + l->dz*l->dz < (a->r+l->radius)*(a->r+l->radius));
+            // Longer spines overlap the previous disc along the arm.
+            bool connected = j == 0;
+            for (int k = 0; k < j; ++k) {
+                const lobe_t *b = &a->lobes[k];
+                int dx = l->dx - b->dx, dz = l->dz - b->dz, sum = l->radius + b->radius;
+                connected |= dx*dx + dz*dz < sum*sum;
+            }
+            CHECK(connected);
         }
         for (int j = 0; j < i; ++j) {
             const island_t *b = &g_world.islands[j];
@@ -216,6 +234,79 @@ static void check_layout(void) {
             reached[i] = true;
         }
     }
+}
+
+// Measure the real coasts, not the placement bounds. Also sample full
+// sections to catch biomes with missing trees, decorations or height range.
+static void check_distribution(void) {
+    int typical = 0, large = 0, widest = 0, grottos = 0, fallback = 0;
+    static bool seen[MC_BIOME_COUNT][MC_MAX_STATE_ID + 1];
+    bool shapes[SHAPE_COUNT] = {false};
+    for (int seed = 0; seed < 100; ++seed) {
+        world_init(seed);
+        fallback += g_world.islands[0].lobe_count == 3;
+        unsigned biomes = 0;
+        for (int i = 0; i < ISLAND_COUNT; ++i) {
+            const island_t *a = &g_world.islands[i];
+            CHECK(a->biome < MC_BIOME_COUNT && a->shape < SHAPE_COUNT);
+            biomes |= 1u << a->biome;
+            shapes[a->shape] = true;
+            int x0 = WORLD_LIMIT, z0 = WORLD_LIMIT, x1 = -WORLD_LIMIT, z1 = -WORLD_LIMIT;
+            int high = 0, pond = 0;
+            grottos += a->spire != 0;
+            for (int cz = (a->z - a->reach) >> 4; cz <= (a->z + a->reach) >> 4; ++cz) {
+                for (int cx = (a->x - a->reach) >> 4; cx <= (a->x + a->reach) >> 4; ++cx) {
+                    chunkgen_t g;
+                    chunkgen_prepare(&g, cx, cz);
+                    for (int k = 0; k < 256; ++k) {
+                        if (g.top[k] < 0 || g.biome[k] != a->biome) continue;
+                        int x = cx * 16 + (k & 15), z = cz * 16 + (k >> 4);
+                        if (x < x0) x0 = x;
+                        if (x > x1) x1 = x;
+                        if (z < z0) z0 = z;
+                        if (z > z1) z1 = z;
+                        if (g.top[k] - a->top > high) high = g.top[k] - a->top;
+                        pond += g.water[k] != 0;
+                    }
+                    if (seed >= 8) continue;
+                    for (int sy = 0; sy < WORLD_SECTIONS; ++sy) {
+                        if (!chunkgen_section_maybe_nonempty(&g, sy)) continue;
+                        uint16_t sec[4096];
+                        chunkgen_fill_section(&g, sy, sec);
+                        for (int k = 0; k < 4096; ++k) {
+                            CHECK(sec[k] <= MC_MAX_STATE_ID);
+                            if (sec[k]) {
+                                CHECK(g.top[k & 255] >= 0);
+                                seen[g.biome[k & 255]][sec[k]] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            int span = 1 + (x1 - x0 > z1 - z0 ? x1 - x0 : z1 - z0);
+            if (span > widest) widest = span;
+            typical += span >= 40 && span <= 90;
+            large += span >= 100;
+            CHECK(span >= 32 && span <= 132);
+            if (a->shape == PLATEAU) CHECK(pond >= 8);
+            if (a->shape == MESA || a->shape == SPIRES) CHECK(high >= 16);
+        }
+        CHECK(biomes == (1u << MC_BIOME_COUNT) - 1);
+    }
+    printf("100 seeds: %d typical, %d large, max %d, %d grottos, %d fallback layouts\n",
+           typical, large, widest, grottos, fallback);
+    CHECK(typical > 75 * ISLAND_COUNT && large >= 40 && widest >= 112);
+    CHECK(grottos >= 65 * ISLAND_COUNT && fallback < 5);
+    for (int i = 0; i < SHAPE_COUNT; ++i) CHECK(shapes[i]);
+    CHECK(seen[BIOME_BIRCH_FOREST][B_BIRCH_LOG] && seen[BIOME_BIRCH_FOREST][B_LILY_OF_THE_VALLEY]);
+    CHECK(seen[BIOME_DARK_FOREST][B_DARK_OAK_LOG] && seen[BIOME_DARK_FOREST][B_PODZOL]);
+    CHECK(seen[BIOME_SAVANNA][B_ACACIA_LOG] && seen[BIOME_SAVANNA][B_COARSE_DIRT]);
+    CHECK(seen[BIOME_BADLANDS][B_RED_SAND] && seen[BIOME_BADLANDS][B_WHITE_TERRACOTTA]);
+    CHECK(seen[BIOME_JUNGLE][B_JUNGLE_LOG] && seen[BIOME_JUNGLE][B_VINE]);
+    CHECK(seen[BIOME_MUSHROOM_FIELDS][B_MYCELIUM] && seen[BIOME_MUSHROOM_FIELDS][B_MUSHROOM_STEM]);
+    CHECK(seen[BIOME_LUSH_CAVES][B_MOSS_BLOCK] && seen[BIOME_LUSH_CAVES][B_FLOWERING_AZALEA]);
+    CHECK(seen[BIOME_LUSH_CAVES][B_AZALEA] && seen[BIOME_LUSH_CAVES][B_WATER]);
+    CHECK(seen[BIOME_ICE_SPIKES][B_PACKED_ICE] && seen[BIOME_ICE_SPIKES][B_SNOW_BLOCK]);
 }
 
 static void check_layouts(void) {
@@ -257,12 +348,27 @@ static void check_phases(void) {
             // Flip one island in a mixed world. Include every chunk touching
             // its bounding box, even empty corners and neighbouring coasts.
             compare_points(cx, cz);
+            // Include a satellite, where the spires, large crowns and
+            // high terraces exceed the old vertical sampling bounds.
+            const lobe_t *tip = &a->lobes[a->lobe_count - 1];
+            compare_points((a->x + tip->dx) >> 4, (a->z + tip->dz) >> 4);
             int px = a->x + a->peak_x, pz = a->z + a->peak_z;
-            if (a->spire && a->r >= 14) {
+            if (a->spire) {
                 ++grottos;
                 CHECK(world_get_block(px, a->top - 5, pz) == B_AIR);
                 CHECK(world_get_block(px, a->top - 2, pz) == B_AMETHYST);
                 CHECK(world_get_block(px, a->top - 8, pz) == B_AMETHYST);
+                CHECK(world_get_block(px - 2, a->top - 7, pz) == B_GLOW_LICHEN);
+                // Walk a two-block high path out of the chamber and up
+                // through a three-wide opening. No leaves may seal the exit.
+                for (int x = px; x <= px + 3; ++x)
+                    for (int y = a->top - 6; y <= a->top - 5; ++y)
+                        CHECK(world_get_block(x, y, pz) == B_AIR);
+                for (int z = pz - 1; z <= pz + 1; ++z) {
+                    CHECK(world_get_block(px + 3, a->top - 8, z) != B_AIR);
+                    for (int y = a->top - 6; y < WORLD_HEIGHT; ++y)
+                        CHECK(world_get_block(px + 3, y, z) == B_AIR);
+                }
                 compare_points(px >> 4, pz >> 4);
             }
             for (int z = (a->z - a->reach) >> 4; z <= (a->z + a->reach) >> 4; ++z) {
@@ -276,12 +382,13 @@ static void check_phases(void) {
                 }
             }
             int top = a->top + ISLAND_LANDING_RISE;
-            CHECK(world_get_block(px, a->top - 5, pz) != B_AIR);
+            if (a->spire) CHECK(world_get_block(px, a->top - 5, pz) != B_AIR);
             int block = world_get_block(a->x, top, a->z);
             CHECK(block == B_SOUL_SAND || block == B_SOUL_SOIL ||
                   block == B_CRIMSON_NYLIUM || block == B_WARPED_NYLIUM);
             compare_points(cx, cz);
             compare_points(cx - 1, cz - 1);
+            if (i) check_link(&g_world.islands[a->parent], a);
         }
         static uint16_t first[WORLD_SECTIONS*4096], replay[WORLD_SECTIONS*4096];
         generate(0, 0, first);
@@ -290,7 +397,7 @@ static void check_phases(void) {
         generate(0, 0, replay);
         CHECK(!memcmp(first, replay, sizeof first));
     }
-    CHECK(grottos > 0);
+    CHECK(grottos >= 2 * ISLAND_COUNT);
 }
 
 static void check_world(void) {
@@ -382,6 +489,7 @@ int main(int argc, char **argv) {
         check_position(x, y, z, NULL);
     }
     check_edits();
+    check_distribution();
     check_layouts();
     check_phases();
     check_world();

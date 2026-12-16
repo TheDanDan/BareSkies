@@ -679,11 +679,21 @@ static void handle_command(int c, const char *cmd) {
         snprintf(buf, sizeof(buf), "\u00a77Seed: \u00a7f%lu", (unsigned long)g_world.seed);
         system_chat(c, buf);
     } else if (!strcmp(cmd, "islands")) {
-        static const char *bn[] = { "meadow", "forest", "desert", "snowy", "cherry" };
+        static const char *bn[] = {
+            "meadow", "forest", "desert", "snowy", "cherry", "birch forest",
+            "dark forest", "savanna", "badlands", "jungle", "mushroom fields", "lush", "ice spikes"
+        };
+        static const char *shapes[] = { "ridge", "mesa", "plateau", "spires", "crescent" };
+        _Static_assert(sizeof shapes / sizeof *shapes == SHAPE_COUNT, "missing island shape");
+        _Static_assert(sizeof bn / sizeof *bn == MC_BIOME_COUNT, "missing biome name");
         for (int i = 0; i < g_world.island_count; i++) {
             const island_t *is = &g_world.islands[i];
-            snprintf(buf, sizeof(buf), "\u00a77#%d \u00a7f%s \u00a77at %d %d %d (r=%d)", i,
-                     bn[is->biome % 5], is->x, is->top + ISLAND_LANDING_RISE + 1, is->z, is->r);
+            int len = snprintf(buf, sizeof(buf), "\u00a77#%d \u00a7f%s %s \u00a77at %d %d %d", i,
+                               bn[is->biome], shapes[is->shape], is->x,
+                               is->top + ISLAND_LANDING_RISE + 1, is->z);
+            if (is->spire && !g_world.phase[i] && len > 0 && len < (int)sizeof buf)
+                snprintf(buf + len, sizeof buf - len, "  \u00a7dGrotto X/Z %d %d",
+                         is->x + is->peak_x + GROTTO_SHAFT_X, is->z + is->peak_z);
             system_chat(c, buf);
         }
     } else if (!strncmp(cmd, "island ", 7)) {
@@ -692,7 +702,7 @@ static void handle_command(int c, const char *cmd) {
         for (const char *q = cmd + 7; *q >= '0' && *q <= '9' && digits < 4; q++, digits++) i = i * 10 + (*q - '0');
         if (digits > 0 && i < g_world.island_count) {
             const island_t *is = &g_world.islands[i];
-            teleport(c, is->x + 0.5, is->top + 12, is->z + 0.5, p->yaw, p->pitch);
+            teleport(c, is->x + 0.5, is->top + ISLAND_LANDING_RISE + 1, is->z + 0.5, p->yaw, p->pitch);
         } else system_chat(c, "\u00a7cUsage: /island <number>");
     } else if (!strncmp(cmd, "lightmode ", 10)) {
         g_light_mode = cmd[10] == '1' ? 1 : 0;

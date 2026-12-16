@@ -22,7 +22,10 @@ CLOUD_HEIGHT = 84          # vanilla clouds render *below* the islands: the "sea
 AMBIENT_LIGHT = 1.0        # blocks stay lit at night; only the sky darkens
 
 # Biomes we send, in registry order. Index == network biome id.
-BIOMES = ["plains", "forest", "desert", "snowy_plains", "cherry_grove"]
+BIOMES = ["plains", "forest", "desert", "snowy_plains", "cherry_grove",
+          "birch_forest", "dark_forest", "savanna", "badlands", "jungle",
+          "mushroom_fields", "lush_caves", "ice_spikes"]
+WOODS = ["oak", "birch", "spruce", "cherry", "dark_oak", "acacia", "jungle"]
 
 # Internal block palette: name -> (C enum name, blockstate selector or None for default)
 BLOCKS = [
@@ -44,14 +47,20 @@ BLOCKS = [
     ("copper_ore", "B_COPPER_ORE", None),
     ("gold_ore", "B_GOLD_ORE", None),
     ("diamond_ore", "B_DIAMOND_ORE", None),
-    ("oak_log", "B_OAK_LOG", None),
-    ("oak_leaves", "B_OAK_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
-    ("birch_log", "B_BIRCH_LOG", None),
-    ("birch_leaves", "B_BIRCH_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
-    ("spruce_log", "B_SPRUCE_LOG", None),
-    ("spruce_leaves", "B_SPRUCE_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
-    ("cherry_log", "B_CHERRY_LOG", None),
-    ("cherry_leaves", "B_CHERRY_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    *[(wood + "_log", "B_" + wood.upper() + "_LOG", None) for wood in WOODS],
+    *[(wood + "_leaves", "B_" + wood.upper() + "_LEAVES",
+       {"distance": "1", "persistent": "true", "waterlogged": "false"}) for wood in WOODS],
+    *[(name, "B_" + name.upper(), None) for name in """
+        mycelium mushroom_stem red_mushroom_block brown_mushroom_block red_mushroom
+        brown_mushroom moss_block azalea flowering_azalea podzol red_sand terracotta
+        white_terracotta orange_terracotta red_terracotta yellow_terracotta
+        lily_of_the_valley
+    """.split()],
+    ("vine", "B_VINE", {"north": "true", "south": "false", "west": "false",
+                         "east": "false", "up": "false"}),
+    ("glow_lichen", "B_GLOW_LICHEN", {"down": "true", "up": "false", "north": "false",
+                                      "east": "false", "west": "false", "south": "false",
+                                      "waterlogged": "false"}),
     ("short_grass", "B_SHORT_GRASS", None),
     ("fern", "B_FERN", None),
     ("dandelion", "B_DANDELION", None),
@@ -233,9 +242,8 @@ def survival_data(gen, regs, blocks, damage, tags):
     js = f"console.log(JSON.stringify(require('minecraft-data')('{MC_VERSION}').blocksArray))"
     rows = json.loads(subprocess.check_output(["node", "-e", js], cwd=os.path.join(ROOT, "tools")))
     assert len(rows) == len(blocks)
-    woods = ["oak", "birch", "spruce", "cherry"]
-    names = [w + suffix for w in woods for suffix in ["_log", "_planks", "_sapling"]]
-    names += """stick apple dark_oak_sapling wheat_seeds crafting_table furnace chest torch ladder coal raw_iron
+    names = [w + suffix for w in WOODS for suffix in ["_log", "_planks", "_sapling"]]
+    names += """stick apple wheat_seeds crafting_table furnace chest torch ladder coal raw_iron
                 raw_copper raw_gold diamond cobblestone dirt stone grass_block""".split()
     materials = [("wooden", 2, 1), ("stone", 4, 2), ("golden", 12, 1),
                  ("iron", 6, 3), ("diamond", 8, 4), ("netherite", 9, 4)]
@@ -361,9 +369,9 @@ def main():
             "lava": [fluid_ids["lava"], fluid_ids["flowing_lava"]],
         },
         "block": {
-            "leaves": tagset(["oak_leaves", "birch_leaves", "spruce_leaves", "cherry_leaves"]),
-            "logs": tagset(["oak_log", "birch_log", "spruce_log", "cherry_log"]),
-            "dirt": tagset(["grass_block", "dirt", "coarse_dirt"]),
+            "leaves": tagset([w + "_leaves" for w in WOODS]),
+            "logs": tagset([w + "_log" for w in WOODS]),
+            "dirt": tagset(["grass_block", "dirt", "coarse_dirt", "mycelium", "moss_block", "podzol"]),
             "climbable": tagset(["ladder", "vine"]),
         },
     }

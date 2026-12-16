@@ -9,7 +9,9 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 
 - Full join flow with the vanilla client: status/ping, login, configuration with known packs and a custom dimension, then play
 - Floating islands generated on demand from a seed, integer math only. No chunks are stored in RAM.
-  Island types are meadow, forest, desert, snowy and cherry, with trees, flowers, cacti, ores and amethyst under the islands.
+  Each seed has 13 islands, one per biome. Ridges, terraced mesas, lake plateaus, spire clusters and crescents
+  typically span 40 to 90 blocks, with some reaching about 120. Look for amethyst around open grotto entrances.
+  The forest at spawn always has an oak and a grotto. Use `/islands` to see each shape, biome and entrance coordinates.
 - Vanilla clouds render *below* the islands (custom dimension `cloud_height`): that's the sea of clouds
 - Players join in survival. Mine blocks, collect drops, craft in the 2×2 inventory grid or use a crafting table for 3×3 recipes.
 - Falls cost health after three blocks. The void kills survival players and returns creative players to spawn.
@@ -19,9 +21,13 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 - Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
 - Chunk streaming around each player and keep-alive
 
-The Pico release build uses about 82 KiB of flash and 88 KiB of static RAM. A chunk takes about 6 ms to generate and averages about 360 B on the wire after compression (`/perf`).
+The Pico release build uses about 91 KiB of flash and 85 KiB of static RAM.
+Use `/perf` to check chunk timing and wire size in the current session.
 
-To get started, turn an oak, birch, spruce or cherry log into four planks. Fill the 2×2 grid with planks to make a crafting table. Other recipes include sticks, wooden and stone tools, swords, torches, ladders, chests and furnaces. Chests and furnaces are decorative for now. Tools have no durability cost.
+**World generation changed in version 3.** Older saves start with an empty edit table.
+Back up any world you want to keep before playing on the new firmware or PC server.
+
+To get started, turn an oak, birch, spruce, cherry, dark oak, acacia or jungle log into four planks. Fill the 2×2 grid with planks to make a crafting table. Other recipes include sticks, wooden and stone tools, swords, torches, ladders, chests and furnaces. Chests and furnaces are decorative for now. Tools have no durability cost.
 
 ## Running on a Pico
 
@@ -49,6 +55,18 @@ cmake -S . -B build_pc -G Ninja && cmake --build build_pc
 ./build_pc/bareskies
 ```
 
+## Previewing islands
+
+After the PC build, render the default seed or pass a decimal or hexadecimal seed.
+The map reads heights from the same C generator as the server. Numbers match `/island <n>`,
+blue marks ponds and pink marks grotto entrances.
+
+```sh
+python -m pip install "Pillow>=10.1"
+python tools/preview_islands.py -o build_pc/islands.png
+python tools/preview_islands.py 37 -o build_pc/seed37.png
+```
+
 ## Testing
 
 `tools/test_bot.js` is an end-to-end test using mineflayer (a 1.21.8 protocol implementation).
@@ -58,6 +76,14 @@ Run `tools/test_survival.js` against a fresh PC world to check mining, crafting,
 ```sh
 cd tools && npm install && node test_bot.js 127.0.0.1 25565
 node test_survival.js 127.0.0.1 25565
+```
+
+To benchmark generation, run the host benchmark from the repository root. It times column preparation
+and section fill separately from the wire size measurement, which uses the production compressor.
+
+```sh
+gcc -O2 -Iinclude tests/bench_world.c src/world.c src/edits.c src/mcbuf.c src/deflate.c -o build_pc/bench
+./build_pc/bench
 ```
 
 ## Verification

@@ -27,13 +27,13 @@
 #define WORLD_SECTIONS        (WORLD_HEIGHT / 16)
 #define VIEW_RADIUS           4       // chunks sent around each player (square radius)
 #define WORLD_SEED            0xB5A11E5u
-#define WORLD_LIMIT           512     // |x|,|z| beyond this is empty sky (islands live inside)
+#define WORLD_LIMIT           1536    // |x|,|z| beyond this is empty sky (islands live inside)
 #define VOID_Y                -16     // void death (creative teleports to spawn)
 
 // --- Floating islands ---
-#define ISLAND_COUNT          12
-#define ISLAND_R_MIN          9       // core radii, before satellites and coast noise
-#define ISLAND_R_MAX          21
+#define ISLAND_COUNT          13
+#define ISLAND_R_MIN          10      // core radii, before satellites and coast noise
+#define ISLAND_R_MAX          32
 #define ISLAND_Y_MIN          112     // section-aligned surface bases
 #define ISLAND_Y_MAX          144
 

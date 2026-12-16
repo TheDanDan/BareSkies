@@ -9,10 +9,10 @@ bool net_send(int conn, const void *data, int len) {
 }
 uint32_t net_micros(void) { return 0; }
 
-static void generate_view(void) {
+static void generate_view(int cx, int cz) {
     for (int z = -4; z <= 4; ++z)
         for (int x = -4; x <= 4; ++x) {
-            chunkgen_prepare(&s_gen, x, z);
+            chunkgen_prepare(&s_gen, cx + x, cz + z);
             for (int sy = 0; sy < WORLD_SECTIONS; ++sy)
                 if (chunkgen_section_maybe_nonempty(&s_gen, sy))
                     chunkgen_fill_section(&s_gen, sy, s_sec);
@@ -21,12 +21,22 @@ static void generate_view(void) {
 
 int main(void) {
     world_init(WORLD_SEED);
-    generate_view();
+    generate_view(0, 0);
     for (int trial = 0; trial < 5; ++trial) {
         clock_t start = clock();
-        for (int n = 0; n < 500; ++n) generate_view();
+        for (int n = 0; n < 500; ++n) generate_view(0, 0);
         printf("%.3f ms per 81 chunks\n", (clock() - start) * 1000.0 / CLOCKS_PER_SEC / 500);
     }
+    // Time the same operation across seeds, excluding layout and serialization.
+    clock_t elapsed = 0;
+    for (int seed = 0; seed < 100; ++seed) {
+        world_init(seed);
+        clock_t start = clock();
+        for (int n = 0; n < 100; ++n) generate_view(0, 0);
+        elapsed += clock() - start;
+    }
+    printf("%.4f ms per 81 chunks (mean over 100 seeds)\n",
+           elapsed * 1000.0 / CLOCKS_PER_SEC / 10000);
     // Count real non-air sections and bytes with the production packet writer.
     for (int batch = 0; batch < 2; ++batch) {
         int views = batch ? 100 : 1;
@@ -50,5 +60,32 @@ int main(void) {
         }
         printf("%d views: %d occupied, %d two-section, %d sections, %d raw, %d wire bytes\n",
                views, occupied, two, sections, raw, wire);
+    }
+    // Spawn is a forest ridge. Also measure views centred on the two
+    // guaranteed tall islands, using the same seeds and generation loop.
+    const int tall[] = { BIOME_BADLANDS, BIOME_ICE_SPIKES };
+    for (int i = 0; i < 2; ++i) {
+        elapsed = 0;
+        int sections = 0, wire = 0;
+        for (int seed = 0; seed < 100; ++seed) {
+            world_init(seed);
+            int j = 0;
+            while (j < ISLAND_COUNT && g_world.islands[j].biome != tall[i]) ++j;
+            if (j == ISLAND_COUNT) return 1;
+            int cx = g_world.islands[j].x >> 4, cz = g_world.islands[j].z >> 4;
+            clock_t start = clock();
+            for (int n = 0; n < 20; ++n) generate_view(cx, cz);
+            elapsed += clock() - start;
+            for (int z = -4; z <= 4; ++z)
+                for (int x = -4; x <= 4; ++x) {
+                    g_chunk_stats.bytes = 0;
+                    if (!chunk_send(0, cx + x, cz + z, true)) return 1;
+                    wire += g_chunk_stats.bytes;
+                    for (int sy = 0; sy < WORLD_SECTIONS; ++sy) sections += s_meta[sy].count != 0;
+                }
+        }
+        printf("%s: %.4f ms, %.2f sections, %.2f wire bytes per view (100 seeds)\n",
+               i ? "ice spikes" : "badlands", elapsed * 1000.0 / CLOCKS_PER_SEC / 2000,
+               sections / 100.0, wire / 100.0);
     }
 }
