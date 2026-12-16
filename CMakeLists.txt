@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 project(bareskies C)
 set(CMAKE_C_STANDARD 11)
 
-set(CORE_SOURCES src/main.c src/server.c src/chunk.c src/world.c src/mcbuf.c src/gen_data.c)
+set(CORE_SOURCES src/main.c src/server.c src/chunk.c src/world.c src/mcbuf.c src/gen_data.c src/persist.c)
 
 add_executable(bareskies ${CORE_SOURCES} src/net_sock.c)
 target_include_directories(bareskies PRIVATE include)

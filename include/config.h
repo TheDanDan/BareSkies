@@ -40,7 +40,7 @@
 // --- Tick rate ---
 #define TICKS_PER_SECOND      20
 #define MS_PER_TICK           (1000 / TICKS_PER_SECOND)
-#define CHUNKS_PER_TICK       2       // per player, to keep the loop responsive
+#define CHUNK_TIME_BUDGET_US  35000   // per tick, shared by all players (keeps the loop responsive)
 
 // --- Protocol ---
 #define MC_PROTOCOL_VERSION   772     // Minecraft 1.21.8

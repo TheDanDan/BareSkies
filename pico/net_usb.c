@@ -31,6 +31,7 @@ void platform_init(void) {
 }
 
 uint32_t net_millis(void) { return to_ms_since_boot(get_absolute_time()); }
+uint32_t net_micros(void) { return time_us_32(); }
 
 void net_sleep_ms(uint32_t ms) {
     uint32_t end = net_millis() + ms;

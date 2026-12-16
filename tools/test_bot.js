@@ -46,6 +46,8 @@ bot.on('spawn', async () => {
   const after = bot.blockAt(p.offset(1, -1, 0))
   console.log('dig result:', target && target.name, '->', after && after.name)
   await bot.waitForTicks(20)
+  bot.chat('/perf'); await bot.waitForTicks(10)
+  console.log('perf:', msgs.filter(m => m.startsWith('chunks')).join(' '))
   console.log('messages:', msgs.length, msgs.slice(0, 4))
   console.log('chunks total', chunks, 'at', ts())
   console.log('PASS')

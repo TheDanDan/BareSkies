@@ -14,6 +14,7 @@ bool     net_send(int conn, const void *data, int len);
 void     net_flush(int conn);
 void     net_close(int conn);
 uint32_t net_millis(void);
+uint32_t net_micros(void);
 void     net_sleep_ms(uint32_t ms);
 
 // Implemented by the server core.

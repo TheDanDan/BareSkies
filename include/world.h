@@ -52,6 +52,7 @@ typedef struct {
     int16_t  top[256];   // surface block y per column (index lz*16+lx); -1 if no island
     int16_t  bot[256];   // lowest block y
     uint8_t  biome[256];
+    uint8_t  edge[256];  // 0 at island centre .. 255 at the rim
     uint8_t  chunk_biome;
     int16_t  min_y, max_y;   // vertical extent of anything in this chunk (incl. trees, edits)
     uint8_t  tree_count;

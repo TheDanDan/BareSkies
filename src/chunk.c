@@ -10,6 +10,7 @@
 
 #define PKT_CHUNK_DATA 0x27
 
+chunk_stats_t g_chunk_stats;
 static chunkgen_t s_gen;
 static uint16_t   s_sec[4096];
 static uint16_t   s_pal[256];
@@ -20,24 +21,39 @@ typedef struct {
     uint8_t  bpe;       // 0 = single value, 4..8 = indirect, MC_DIRECT_BPE = direct
     uint16_t pal_len;
     int      size;      // serialized size in bytes
+    int      cache_off; // offset in s_cache, or -1 if not cached
 } secmeta_t;
 static secmeta_t s_meta[WORLD_SECTIONS];
 
 // ---------------- staged output ----------------
-typedef struct { int conn; int n; bool ok; uint8_t buf[512]; } out_t;
+// Either streams to a connection through a small staging buffer, or (mem) writes into
+// a fixed memory region and reports overflow through ok=false.
+typedef struct { int conn; uint8_t *buf; int n, cap; bool ok, mem; } out_t;
+
+// Serialized sections from pass 1, so pass 2 doesn't regenerate them.
+#define SECTION_CACHE_BYTES 16384
+static uint8_t s_stage[512];
+static uint8_t s_cache[SECTION_CACHE_BYTES];
 
 static void out_flush(out_t *o) {
+    if (o->mem) return;
     if (o->n && o->ok) o->ok = net_send(o->conn, o->buf, o->n);
     o->n = 0;
 }
 static void out_bytes(out_t *o, const void *src, int len) {
     const uint8_t *p = (const uint8_t *)src;
+    if (o->mem) {
+        if (!o->ok || o->n + len > o->cap) { o->ok = false; return; }
+        memcpy(o->buf + o->n, p, (size_t)len);
+        o->n += len;
+        return;
+    }
     while (len > 0) {
-        int c = (int)sizeof(o->buf) - o->n;
+        int c = o->cap - o->n;
         if (c > len) c = len;
         memcpy(o->buf + o->n, p, (size_t)c);
         o->n += c; p += c; len -= c;
-        if (o->n == (int)sizeof(o->buf)) out_flush(o);
+        if (o->n == o->cap) out_flush(o);
     }
 }
 static void out_u8(out_t *o, uint8_t v) { out_bytes(o, &v, 1); }
@@ -166,6 +182,7 @@ static void write_heightmaps(out_t *o) {
 }
 
 bool chunk_send(int conn, int32_t cx, int32_t cz) {
+    uint32_t t0 = net_micros();
     chunkgen_t *g = &s_gen;
     chunkgen_prepare(g, cx, cz);
     memset(s_heights, 0, sizeof(s_heights));
@@ -173,6 +190,7 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
     // Pass 1: sizes, palettes, heightmap, light range.
     int data_size = 0;
     int lo = -1, hi = -1;
+    int cache_used = 0;
     for (int sy = 0; sy < WORLD_SECTIONS; sy++) {
         secmeta_t *m = &s_meta[sy];
         if (!chunkgen_section_maybe_nonempty(g, sy)) {
@@ -183,7 +201,11 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
             uint16_t count;
             int n = build_palette(s_sec, s_pal, &count);
             meta_for(m, n, count, s_pal, g->chunk_biome);
+            m->cache_off = -1;
             if (count) {
+                out_t mo = { -1, s_cache + cache_used, 0, SECTION_CACHE_BYTES - cache_used, true, true };
+                write_section(&mo, m, s_sec, s_pal, g->chunk_biome);
+                if (mo.ok) { m->cache_off = cache_used; cache_used += mo.n; }
                 if (lo < 0) lo = sy;
                 hi = sy;
                 for (int ly = 15; ly >= 0; ly--) {
@@ -214,7 +236,8 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
              + varint_size(data_size) + data_size
              + 1 /*block entities*/ + light_size;
 
-    out_t o; o.conn = conn; o.n = 0; o.ok = true;
+    uint32_t t1 = net_micros();
+    out_t o = { conn, s_stage, 0, (int)sizeof(s_stage), true, false };
     out_varint(&o, body);
     out_varint(&o, PKT_CHUNK_DATA);
     out_i32(&o, cx);
@@ -230,6 +253,7 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
             write_section(&o, m, &air, &air, g->chunk_biome);
             continue;
         }
+        if (m->cache_off >= 0) { out_bytes(&o, s_cache + m->cache_off, m->size); continue; }
         uint16_t cnt;
         chunkgen_fill_section(g, sy, s_sec);
         build_palette(s_sec, s_pal, &cnt);
@@ -253,5 +277,10 @@ bool chunk_send(int conn, int32_t cx, int32_t cz) {
     }
     out_varint(&o, 0);                       // block light arrays
     out_flush(&o);
+    uint32_t t2 = net_micros();
+    g_chunk_stats.chunks++;
+    g_chunk_stats.gen_us += t1 - t0;
+    g_chunk_stats.total_us += t2 - t0;
+    g_chunk_stats.bytes += (uint32_t)(body + varint_size(body));
     return o.ok;
 }

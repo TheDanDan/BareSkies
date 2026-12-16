@@ -51,6 +51,16 @@ uint32_t net_millis(void) {
 #endif
 }
 
+uint32_t net_micros(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+    return (uint32_t)(c.QuadPart * 1000000 / f.QuadPart);
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000000u + ts.tv_nsec / 1000u);
+#endif
+}
+
 void net_sleep_ms(uint32_t ms) {
 #ifdef _WIN32
     Sleep(ms);
@@ -136,4 +146,25 @@ void net_close(int c) {
     if (c < 0 || c >= MAX_CONNS || s_fd[c] == INVALID_SOCKET) return;
     CLOSESOCK(s_fd[c]);
     s_fd[c] = INVALID_SOCKET;
+}
+
+// ---- persistence backend (PC): world.bin in the working directory ----
+#include "persist.h"
+bool persist_backend_write(const persist_hdr_t *h, const void *entries, uint32_t len) {
+    FILE *f = fopen("world.bin.tmp", "wb");
+    if (!f) return false;
+    bool ok = fwrite(h, sizeof(*h), 1, f) == 1 && (len == 0 || fwrite(entries, len, 1, f) == 1);
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) return false;
+    remove("world.bin");
+    return rename("world.bin.tmp", "world.bin") == 0;
+}
+bool persist_backend_read(persist_hdr_t *h, void *entries, uint32_t max_len) {
+    FILE *f = fopen("world.bin", "rb");
+    if (!f) return false;
+    bool ok = fread(h, sizeof(*h), 1, f) == 1;
+    uint32_t len = ok ? (uint32_t)h->count * 8u : 0;
+    if (ok && (len > max_len || (len && fread(entries, len, 1, f) != 1))) ok = false;
+    fclose(f);
+    return ok;
 }

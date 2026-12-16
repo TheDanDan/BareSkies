@@ -11,6 +11,7 @@
 #include "world.h"
 #include "chunk.h"
 #include "gen_data.h"
+#include "persist.h"
 
 // ---------------- packet ids (1.21.8) ----------------
 // clientbound
@@ -226,8 +227,12 @@ static void recenter(int c, int32_t ncx, int32_t ncz) {
     pk_send(c);
 }
 
+// Send up to `budget` missing chunks, nearest first, within CHUNK_TIME_BUDGET_US per call.
 static void stream_chunks(int c, int budget) {
     conn_t *p = &s_conn[c];
+    uint32_t start = net_micros();
+    int online = players_online();
+    uint32_t limit = CHUNK_TIME_BUDGET_US / (uint32_t)(online > 0 ? online : 1);
     for (int k = 0; k < WIN_CELLS && budget > 0; k++) {
         int dx = s_spiral[k][0], dz = s_spiral[k][1];
         int i = win_idx(dx, dz);
@@ -235,6 +240,7 @@ static void stream_chunks(int c, int budget) {
         if (!chunk_send(c, p->ccx + dx, p->ccz + dz)) { p->closing = true; return; }
         win_set(p, i);
         budget--;
+        if (net_micros() - start > limit) break;   // always sends at least one
     }
 }
 
@@ -422,6 +428,7 @@ static void set_block(int c, int32_t x, int32_t y, int32_t z, uint16_t state) {
         block_update_all(x, y, z, world_get_block(x, y, z));
         return;
     }
+    persist_mark_dirty();
     block_update_all(x, y, z, state);
 }
 
@@ -448,8 +455,16 @@ static void handle_command(int c, const char *cmd) {
             const island_t *is = &g_world.islands[i];
             teleport(c, is->x + 0.5, is->top + 12, is->z + 0.5, p->yaw, p->pitch);
         } else system_chat(c, "\u00a7cUsage: /island <number>");
+    } else if (!strcmp(cmd, "perf")) {
+        chunk_stats_t *s = &g_chunk_stats;
+        uint32_t n = s->chunks ? s->chunks : 1;
+        snprintf(buf, sizeof(buf), "\u00a77chunks %lu, avg %lu us (pass1 %lu us), avg %lu B, edits %d/%d",
+                 (unsigned long)s->chunks, (unsigned long)(s->total_us / n), (unsigned long)(s->gen_us / n),
+                 (unsigned long)(s->bytes / n), g_change_count, MAX_BLOCK_CHANGES);
+        system_chat(c, buf);
+        LOG("[perf] %s\n", buf + 3);
     } else {
-        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed");
+        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed /perf");
     }
 }
 
@@ -719,6 +734,7 @@ void server_init(void) {
     memset(s_conn, 0, sizeof(s_conn));
     build_spiral();
     world_init(WORLD_SEED);
+    persist_load();
     LOG("[BareSkies] world seed %lu: %d islands, spawn %ld %ld %ld\n",
         (unsigned long)g_world.seed, g_world.island_count,
         (long)g_world.spawn_x, (long)g_world.spawn_y, (long)g_world.spawn_z);
@@ -728,6 +744,7 @@ void server_tick(void) {
     uint32_t now = net_millis();
     s_tick++;
     s_world_age++;
+    persist_poll(now);
     for (int c = 0; c < MAX_CONNS; c++) {
         conn_t *p = &s_conn[c];
         if (!p->used) continue;
@@ -739,7 +756,7 @@ void server_tick(void) {
                 pk_send(c);
             }
             sync_movement(c);
-            stream_chunks(c, CHUNKS_PER_TICK);
+            stream_chunks(c, 64);
         }
         if (p->closing) {
             net_flush(c);

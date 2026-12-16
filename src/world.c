@@ -322,7 +322,7 @@ void chunkgen_prepare(chunkgen_t *g, int32_t cx, int32_t cz) {
                 column_t c;
                 if (!column_at(x0 + lx, z0 + lz, &c)) continue;
                 int i = lz * 16 + lx;
-                g->top[i] = c.top; g->bot[i] = c.bot; g->biome[i] = c.biome;
+                g->top[i] = c.top; g->bot[i] = c.bot; g->biome[i] = c.biome; g->edge[i] = c.edge;
                 if (c.bot < g->min_y) g->min_y = c.bot;
                 if (c.top + 3 > g->max_y) g->max_y = (int16_t)(c.top + 3);  // decor up to 3 high
             }
@@ -394,10 +394,7 @@ static uint16_t gen_block(const chunkgen_t *g, int lx, int32_t y, int lz) {
     }
 
     if (top >= 0 && y > top && y <= top + 3) {
-        column_t c = { (int16_t)top, g->bot[i], g->biome[i], 0 };
-        // Recompute edge cheaply: decorations avoid the rim using the column's edge value.
-        column_t full;
-        if (column_at(x, z, &full)) c.edge = full.edge;
+        column_t c = { (int16_t)top, g->bot[i], g->biome[i], g->edge[i] };
         // No decor directly under a trunk.
         for (int t = 0; t < g->tree_count; t++)
             if (g->trees[t].lx == lx && g->trees[t].lz == lz) return B_AIR;
