@@ -3,32 +3,69 @@
 #include <stdint.h>
 #include "gen_survival.h"
 
-enum { SLOT_COUNT = 46, MAIN = 9, HOTBAR = 36, OFFHAND = 45 };
+// Placeholder shown in locked slots (main inventory and armor). Protocol id of
+// minecraft:gray_stained_glass_pane in 1.21.8 (tools/test_survival.js checks it
+// against minecraft-data). Hand-written so tools/gen_data.py stays untouched.
+#define I_LOCKED 524
+
+// Both menus have 46 network slots. Only the hotbar, the offhand, the crafting
+// grid and the cursor hold items. The player menu shows the 2x2 grid in cells
+// 0, 1, 3 and 4 of the shared 3x3 grid, so items left there appear at the table.
+enum { SLOT_COUNT = 46 };
+enum {
+    INV_RESULT = 0, INV_GRID = 1, INV_HOTBAR = 10, INV_OFFHAND = 19, INV_CURSOR = 20, INV_STORE = 21
+};
+enum { INV_LOCKED = -1, INV_INVALID = -2 };
+
 typedef struct { uint16_t item; uint8_t count; } stack_t;
 typedef struct {
-    stack_t slots[SLOT_COUNT], cursor, grid[9];
+    stack_t s[INV_STORE];
+    uint32_t drag_set;  // INV_* indices collected by the drag in progress
     uint16_t state;
-    uint8_t window;  // 0 player, 1 crafting table
+    uint8_t window;     // 0 player, 1 crafting table
+    uint8_t held;       // selected hotbar slot
+    uint8_t drag;       // drag status (0 idle, 1 collecting) | drag type << 2
 } inventory_t;
 
 int stack_limit(int item);
 void stack_take(stack_t *s, int count);
-stack_t *inventory_slot(inventory_t *inv, int slot);
-void inventory_add(inventory_t *inv, stack_t item);
+// INV_* index of a network slot, INV_LOCKED or INV_INVALID.
+int inventory_index(int window, int slot);
+// The stack the client must show in a network slot.
+stack_t inventory_view(const inventory_t *inv, int slot);
+static inline stack_t *inventory_hand(inventory_t *inv, bool offhand) {
+    return &inv->s[offhand ? INV_OFFHAND : INV_HOTBAR + inv->held];
+}
+// Store like vanilla Inventory.add on the hotbar. Returns the count that didn't fit.
+int inventory_add(inventory_t *inv, stack_t item);
+void inventory_open_table(inventory_t *inv);
+// Return the cursor and grid to the hotbar. Leftovers stay in the 2x2 grid and
+// the cursor. False (and unchanged) if a table grid doesn't fit there.
 bool inventory_close(inventory_t *inv);
+void inventory_update_result(inventory_t *inv);
 stack_t craft_match(const stack_t *grid, int width);
-bool inventory_click(inventory_t *inv, int slot, int button, int mode);
+// Vanilla AbstractContainerMenu.doClick. False for a malformed click.
+bool inventory_click(inventory_t *inv, int slot, int button, int mode, bool creative);
 
 // Expected milliseconds before latency allowance, -1 for unbreakable.
 int mining_time(uint16_t state, uint16_t item);
 uint16_t mining_drop(uint16_t state, uint16_t item, uint32_t roll);
 
+#define VOID_DAMAGE      3       // first void fall; doubles with each fall in a streak
+#define VOID_STREAK_MS   120000  // a streak ends after this long without a void fall
+
 typedef struct {
     double peak;
+    uint32_t void_ms;    // time of the last void fall
     uint8_t health;
+    uint8_t void_streak;
     bool grounded;
+    bool safe_fall;      // returned from the void: the next landing does no damage
 } life_t;
 
 void life_spawn(life_t *life, double y);
-// Updates fall tracking and returns damage for the server to apply.
+// Updates fall tracking and returns damage for the server to apply. The server
+// handles positions below VOID_Y with life_void instead.
 int life_move(life_t *life, double y, bool grounded, bool creative);
+// Counts a void fall and returns its damage. The next landing does no damage.
+int life_void(life_t *life, uint32_t now_ms);

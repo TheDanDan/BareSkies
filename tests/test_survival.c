@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "config.h"
 #include "gen_data.h"
 #include "survival.h"
 
@@ -8,42 +10,338 @@
     exit(EXIT_FAILURE); \
 } } while (0)
 
-static void clicks(void) {
-    inventory_t inv = {0};
-    stack_t *s = inv.slots;
+#define H(i) inv.s[INV_HOTBAR + (i)]
+#define G(i) inv.s[INV_GRID + (i)]
+#define CUR inv.s[INV_CURSOR]
+#define RES inv.s[INV_RESULT]
+#define OFF inv.s[INV_OFFHAND]
+
+static bool click(inventory_t *inv, int slot, int button, int mode) {
+    return inventory_click(inv, slot, button, mode, false);
+}
+static bool is(stack_t s, int item, int count) {
+    return count ? s.item == item && s.count == count : !s.item && !s.count;
+}
+static stack_t st(int item, int count) { return (stack_t){item, count}; }
+static inventory_t table(void) { inventory_t inv = {.window = 1}; return inv; }
+
+// Drag: buttons 0/1/2 start/add/end for left, +4 for right, +8 for middle.
+static void drag(inventory_t *inv, int type, const int *slots, int n, bool creative) {
+    CHECK(inventory_click(inv, -999, type * 4, 5, creative));
+    for (int i = 0; i < n; ++i) CHECK(inventory_click(inv, slots[i], type * 4 + 1, 5, creative));
+    CHECK(inventory_click(inv, -999, type * 4 + 2, 5, creative));
+}
+
+static void layout(void) {
+    CHECK(sizeof(inventory_t) <= 96);
     CHECK(stack_limit(I_COAL) == 64 && stack_limit(I_WOODEN_AXE) == 1);
-    CHECK(stack_limit(-1) == 0 && stack_limit(65535) == 0);
-    s[9] = (stack_t){I_COAL, 11};
-    s[10] = (stack_t){I_COAL, 63};
-    s[11] = (stack_t){I_DIRT, 5};
-    CHECK(inventory_click(&inv, 9, 1, 0));
-    CHECK(s[9].count == 5 && inv.cursor.count == 6);
-    CHECK(inventory_click(&inv, 10, 0, 0));
-    CHECK(s[10].count == 64 && inv.cursor.count == 5);
-    CHECK(inventory_click(&inv, 12, 1, 0));
-    CHECK(s[12].count == 1 && inv.cursor.count == 4);
-    CHECK(inventory_click(&inv, 11, 0, 0));
-    CHECK(s[11].item == I_COAL && inv.cursor.item == I_DIRT);
-    CHECK(inventory_click(&inv, -999, 1, 0) && inv.cursor.count == 4);
-    CHECK(inventory_click(&inv, -999, 0, 0) && !inv.cursor.item);
-    CHECK(inventory_click(&inv, 10, 0, 1));
-    CHECK(s[36].count == 64 && !s[10].item);
-    CHECK(inventory_click(&inv, 36, 0, 1));
-    CHECK(s[9].count == 64 && s[11].count == 9 && !s[36].count);
-    s[44] = (stack_t){I_STONE_AXE, 1};
-    CHECK(inventory_click(&inv, 11, 8, 2));
-    CHECK(s[44].count == 9 && s[11].item == I_STONE_AXE);
-    CHECK(inventory_click(&inv, 44, 0, 4) && s[44].count == 8);
-    CHECK(inventory_click(&inv, 44, 1, 4) && !s[44].item);
-    CHECK(!inventory_click(&inv, 11, 9, 2));
-    CHECK(!inventory_click(&inv, 11, 0, 5));
-    CHECK(!inventory_click(&inv, 46, 0, 0));
-    inventory_add(&inv, (stack_t){I_STONE_AXE, 1});
-    CHECK(inventory_click(&inv, 11, 0, 0));
-    CHECK(inventory_click(&inv, 36, 0, 0));
-    CHECK(s[36].count == 1 && inv.cursor.count == 1);
-    inventory_close(&inv);
-    CHECK(!inv.cursor.item && s[37].item == I_STONE_AXE);
+    CHECK(stack_limit(-1) == 0 && stack_limit(65535) == 0 && stack_limit(I_LOCKED) == 64);
+    CHECK(inventory_index(0, 0) == INV_RESULT && inventory_index(1, 0) == INV_RESULT);
+    const int personal[] = {0, 1, 3, 4};
+    for (int i = 1; i <= 4; ++i) CHECK(inventory_index(0, i) == INV_GRID + personal[i - 1]);
+    for (int i = 5; i < 36; ++i) CHECK(inventory_index(0, i) == INV_LOCKED);
+    for (int i = 0; i < 9; ++i) CHECK(inventory_index(0, 36 + i) == INV_HOTBAR + i);
+    CHECK(inventory_index(0, 45) == INV_OFFHAND);
+    for (int i = 1; i <= 9; ++i) CHECK(inventory_index(1, i) == INV_GRID + i - 1);
+    for (int i = 10; i < 37; ++i) CHECK(inventory_index(1, i) == INV_LOCKED);
+    for (int i = 0; i < 9; ++i) CHECK(inventory_index(1, 37 + i) == INV_HOTBAR + i);
+    CHECK(inventory_index(0, 46) == INV_INVALID && inventory_index(1, -1) == INV_INVALID);
+    CHECK(inventory_index(0, -999) == INV_INVALID);
+    inventory_t inv = {0};
+    H(0) = st(I_DIRT, 3);
+    CHECK(is(inventory_view(&inv, 9), I_LOCKED, 1) && is(inventory_view(&inv, 5), I_LOCKED, 1));
+    CHECK(is(inventory_view(&inv, 36), I_DIRT, 3) && is(inventory_view(&inv, 46), 0, 0));
+    inv.window = 1;
+    CHECK(is(inventory_view(&inv, 36), I_LOCKED, 1) && is(inventory_view(&inv, 37), I_DIRT, 3));
+}
+
+static void pickup_clicks(void) {
+    inventory_t inv = {0};
+    H(0) = st(I_COAL, 11);
+    H(1) = st(I_COAL, 63);
+    H(3) = st(I_DIRT, 5);
+    CHECK(click(&inv, 36, 1, 0) && is(H(0), I_COAL, 5) && is(CUR, I_COAL, 6)); // right takes half, rounded up
+    CHECK(click(&inv, 37, 0, 0) && is(H(1), I_COAL, 64) && is(CUR, I_COAL, 5));
+    CHECK(click(&inv, 37, 0, 0) && is(H(1), I_COAL, 64) && is(CUR, I_COAL, 5)); // full
+    CHECK(click(&inv, 38, 1, 0) && is(H(2), I_COAL, 1) && is(CUR, I_COAL, 4));   // right places one
+    CHECK(click(&inv, 39, 0, 0) && is(H(3), I_COAL, 4) && is(CUR, I_DIRT, 5));   // swap
+    CHECK(click(&inv, -1, 0, 0) && is(CUR, I_DIRT, 5));                          // gap between slots
+    for (int slot = 5; slot < 36; slot += 6) {                                   // locked
+        CHECK(click(&inv, slot, 0, 0) && click(&inv, slot, 1, 0) && is(CUR, I_DIRT, 5));
+        CHECK(is(inventory_view(&inv, slot), I_LOCKED, 1));
+    }
+    CHECK(click(&inv, -999, 1, 0) && is(CUR, I_DIRT, 4));
+    CHECK(click(&inv, -999, 0, 0) && is(CUR, 0, 0));
+    CHECK(click(&inv, -999, 0, 0) && click(&inv, 20, 0, 0) && is(CUR, 0, 0));
+    CHECK(!click(&inv, 36, 2, 0) && !click(&inv, 46, 0, 0) && !click(&inv, -2, 0, 0));
+    CHECK(!click(&inv, 36, 0, 7) && !click(&inv, 36, -1, 0));
+    // Personal grid cells and the offhand.
+    CHECK(click(&inv, 36, 0, 0) && click(&inv, 3, 0, 0) && is(G(3), I_COAL, 5));
+    CHECK(click(&inv, 3, 0, 0) && click(&inv, 45, 0, 0) && is(OFF, I_COAL, 5) && is(CUR, 0, 0));
+}
+
+static void quick_moves(void) {
+    inventory_t inv = {0};
+    G(0) = st(I_DIRT, 10);
+    H(2) = st(I_DIRT, 60);
+    CHECK(click(&inv, 1, 0, 1) && is(G(0), 0, 0) && is(H(2), I_DIRT, 64) && is(H(0), I_DIRT, 6));
+    CHECK(click(&inv, 38, 0, 1) && is(H(2), I_DIRT, 64)); // hotbar to main: locked
+    OFF = st(I_APPLE, 3);
+    CHECK(click(&inv, 45, 0, 1) && is(OFF, 0, 0) && is(H(1), I_APPLE, 3));
+    CHECK(click(&inv, 12, 0, 1) && click(&inv, 7, 0, 1)); // locked main and armor
+    CUR = st(I_COAL, 2);
+    CHECK(click(&inv, -999, 1, 1) && is(CUR, I_COAL, 1)); // shift-click outside drops too
+    CHECK(click(&inv, -999, 0, 1) && is(CUR, 0, 0));
+
+    inv = table();
+    H(0) = st(I_DIRT, 64);
+    H(1) = st(I_DIRT, 10);
+    CHECK(click(&inv, 37, 0, 1) && is(G(0), I_DIRT, 64) && is(H(0), 0, 0)); // hotbar to grid
+    CHECK(click(&inv, 38, 0, 1) && is(G(1), I_DIRT, 10) && is(H(1), 0, 0));
+    for (int i = 2; i < 9; ++i) G(i) = st(I_APPLE, 1);
+    H(4) = st(I_COAL, 7);
+    CHECK(click(&inv, 41, 0, 1) && is(H(4), I_COAL, 7)); // grid full, main locked
+    H(4) = st(I_DIRT, 7);
+    CHECK(click(&inv, 41, 0, 1) && is(G(1), I_DIRT, 17) && is(H(4), 0, 0));
+    CHECK(click(&inv, 1, 0, 1) && is(H(0), I_DIRT, 64) && is(G(0), 0, 0)); // grid to hotbar
+}
+
+static void result_clicks(void) {
+    inventory_t inv = {0};
+    G(0) = st(I_OAK_LOG, 3);
+    inventory_update_result(&inv);
+    CHECK(is(RES, I_OAK_PLANKS, 4));
+    // Shift-crafting fills the hotbar from the right, like vanilla.
+    CHECK(click(&inv, 0, 0, 1) && is(H(8), I_OAK_PLANKS, 12) && is(G(0), 0, 0) && is(RES, 0, 0));
+    for (int i = 0; i < 8; ++i) H(i) = st(I_DIRT, 64);
+    H(8) = st(I_OAK_PLANKS, 62);
+    OFF = (stack_t){0};
+    G(4) = st(I_OAK_LOG, 2);
+    inventory_update_result(&inv);
+    CHECK(click(&inv, 0, 0, 1) && is(G(4), I_OAK_LOG, 2) && is(H(8), I_OAK_PLANKS, 62)); // never partial
+    H(8).count = 60;
+    CHECK(click(&inv, 0, 0, 1) && is(G(4), I_OAK_LOG, 1) && is(H(8), I_OAK_PLANKS, 64));
+    // Click: the whole result, either button; only onto a matching cursor with room.
+    CHECK(click(&inv, 0, 1, 0) && is(CUR, I_OAK_PLANKS, 4) && is(G(4), 0, 0) && is(RES, 0, 0));
+    G(0) = st(I_OAK_LOG, 3);
+    inventory_update_result(&inv);
+    CHECK(click(&inv, 0, 0, 0) && is(CUR, I_OAK_PLANKS, 8) && is(G(0), I_OAK_LOG, 2));
+    CUR.count = 61;
+    CHECK(click(&inv, 0, 0, 0) && is(CUR, I_OAK_PLANKS, 61) && is(G(0), I_OAK_LOG, 2));
+    CUR = st(I_STICK, 1);
+    CHECK(click(&inv, 0, 0, 0) && is(CUR, I_STICK, 1) && is(G(0), I_OAK_LOG, 2));
+    CUR = (stack_t){0};
+    // Hotbar swap: only into an empty slot. Button 40 is the offhand.
+    CHECK(click(&inv, 0, 3, 2) && is(G(0), I_OAK_LOG, 2) && is(H(3), I_DIRT, 64));
+    H(3) = (stack_t){0};
+    CHECK(click(&inv, 0, 3, 2) && is(H(3), I_OAK_PLANKS, 4) && is(G(0), I_OAK_LOG, 1));
+    CHECK(click(&inv, 0, 40, 2) && is(OFF, I_OAK_PLANKS, 4) && is(G(0), 0, 0) && is(RES, 0, 0));
+    // Q crafts once and discards; Ctrl+Q repeats while the result is unchanged.
+    G(1) = st(I_OAK_LOG, 3);
+    inventory_update_result(&inv);
+    CHECK(click(&inv, 0, 0, 4) && is(G(1), I_OAK_LOG, 2) && is(RES, I_OAK_PLANKS, 4));
+    CHECK(click(&inv, 0, 1, 4) && is(G(1), 0, 0) && is(RES, 0, 0));
+    // Drags skip the result: see drags().
+
+    inv = table();
+    inv.s[INV_GRID + 1] = inv.s[INV_GRID + 2] = inv.s[INV_GRID + 5] = st(I_COBBLESTONE, 2);
+    inv.s[INV_GRID + 4] = inv.s[INV_GRID + 7] = st(I_STICK, 2);
+    inventory_update_result(&inv);
+    CHECK(is(RES, I_STONE_AXE, 1)); // shifted, mirrored
+    // A table result goes to slot 45 (hotbar 8) first, then leftwards.
+    H(8) = st(I_DIRT, 1);
+    CHECK(click(&inv, 0, 0, 1) && is(H(7), I_STONE_AXE, 1) && is(H(6), I_STONE_AXE, 1));
+    CHECK(is(G(1), 0, 0) && is(RES, 0, 0));
+}
+
+static void swaps_clones_throws(void) {
+    inventory_t inv = {0};
+    H(0) = st(I_DIRT, 5);
+    G(1) = st(I_APPLE, 1);
+    CHECK(click(&inv, 2, 0, 2) && is(H(0), I_APPLE, 1) && is(G(1), I_DIRT, 5));
+    CHECK(click(&inv, 36, 40, 2) && is(OFF, I_APPLE, 1) && is(H(0), 0, 0));
+    CHECK(click(&inv, 45, 40, 2) && is(OFF, I_APPLE, 1));   // with itself
+    CHECK(click(&inv, 2, 8, 2) && is(H(8), I_DIRT, 5) && is(G(1), 0, 0));
+    CHECK(click(&inv, 44, 8, 2) && is(H(8), I_DIRT, 5));
+    CHECK(click(&inv, 10, 8, 2) && click(&inv, 6, 8, 2) && is(H(8), I_DIRT, 5)); // locked
+    CHECK(!click(&inv, 36, 9, 2) && !click(&inv, 36, 41, 2) && !click(&inv, -999, 0, 2));
+    inv.window = 1;
+    CHECK(click(&inv, 45, 2, 2) && is(H(2), I_DIRT, 5) && is(H(8), 0, 0)); // table numbering
+
+    inv = (inventory_t){0};
+    H(0) = st(I_DIRT, 5);
+    H(1) = st(I_WOODEN_AXE, 1);
+    CHECK(click(&inv, 36, 2, 3) && is(CUR, 0, 0));   // survival: no clone
+    CHECK(inventory_click(&inv, 36, 2, 3, true) && is(CUR, I_DIRT, 64) && is(H(0), I_DIRT, 5));
+    CHECK(inventory_click(&inv, 37, 2, 3, true) && is(CUR, I_DIRT, 64)); // cursor busy
+    CUR = (stack_t){0};
+    CHECK(inventory_click(&inv, 37, 2, 3, true) && is(CUR, I_WOODEN_AXE, 1));
+    CUR = (stack_t){0};
+    CHECK(inventory_click(&inv, 20, 2, 3, true) && inventory_click(&inv, 38, 2, 3, true) && is(CUR, 0, 0));
+
+    CHECK(click(&inv, 36, 0, 4) && is(H(0), I_DIRT, 4));
+    CHECK(click(&inv, 36, 1, 4) && is(H(0), 0, 0));
+    CHECK(click(&inv, 20, 1, 4) && click(&inv, -999, 1, 4));
+    CUR = st(I_COAL, 1);
+    CHECK(click(&inv, 37, 1, 4) && is(H(1), I_WOODEN_AXE, 1)); // cursor busy
+    CHECK(!click(&inv, 37, 2, 4));
+}
+
+static void drags(void) {
+    inventory_t inv = table();
+    // Left drag divides evenly; the remainder stays on the cursor.
+    CUR = st(I_DIRT, 10);
+    drag(&inv, 0, (int[]){1, 2, 3}, 3, false);
+    CHECK(is(G(0), I_DIRT, 3) && is(G(1), I_DIRT, 3) && is(G(2), I_DIRT, 3) && is(CUR, I_DIRT, 1));
+    CUR = st(I_DIRT, 7);
+    drag(&inv, 0, (int[]){37, 38, 39}, 3, false);
+    CHECK(is(H(0), I_DIRT, 2) && is(H(2), I_DIRT, 2) && is(CUR, I_DIRT, 1));
+    // Right drag places one per slot.
+    inv = table();
+    CUR = st(I_DIRT, 5);
+    drag(&inv, 1, (int[]){37, 38}, 2, false);
+    CHECK(is(H(0), I_DIRT, 1) && is(H(1), I_DIRT, 1) && is(CUR, I_DIRT, 3));
+    // Stack limits: a nearly full slot takes less.
+    inv = table();
+    G(0) = st(I_DIRT, 62);
+    CUR = st(I_DIRT, 10);
+    drag(&inv, 0, (int[]){1, 2}, 2, false);
+    CHECK(is(G(0), I_DIRT, 64) && is(G(1), I_DIRT, 5) && is(CUR, I_DIRT, 3));
+    // Locked slots and the result are never collected.
+    inv = table();
+    G(0) = st(I_OAK_LOG, 1);
+    inventory_update_result(&inv);
+    CUR = st(I_OAK_PLANKS, 9);
+    drag(&inv, 0, (int[]){0, 10, 20, 37, 38, 39}, 6, false);
+    CHECK(is(H(0), I_OAK_PLANKS, 3) && is(H(2), I_OAK_PLANKS, 3) && is(CUR, 0, 0));
+    CHECK(is(RES, I_OAK_PLANKS, 4) && is(inventory_view(&inv, 10), I_LOCKED, 1));
+    // A different item blocks a slot; repeated slots count once.
+    inv = table();
+    H(1) = st(I_APPLE, 1);
+    CUR = st(I_DIRT, 6);
+    drag(&inv, 0, (int[]){37, 37, 38, 39}, 4, false);
+    CHECK(is(H(0), I_DIRT, 3) && is(H(1), I_APPLE, 1) && is(H(2), I_DIRT, 3) && is(CUR, 0, 0));
+    // No more slots than items.
+    inv = table();
+    CUR = st(I_DIRT, 2);
+    drag(&inv, 1, (int[]){37, 38, 39}, 3, false);
+    CHECK(is(H(0), I_DIRT, 1) && is(H(1), I_DIRT, 1) && is(H(2), 0, 0) && is(CUR, 0, 0));
+    // One slot acts as a click with the drag's button.
+    inv = table();
+    CUR = st(I_DIRT, 6);
+    drag(&inv, 1, (int[]){41}, 1, false);
+    CHECK(is(H(4), I_DIRT, 1) && is(CUR, I_DIRT, 5));
+    drag(&inv, 0, (int[]){41}, 1, false);
+    CHECK(is(H(4), I_DIRT, 6) && is(CUR, 0, 0));
+    // A drag updates the crafting result.
+    CUR = st(I_BIRCH_LOG, 2);
+    drag(&inv, 1, (int[]){5}, 1, false);
+    CHECK(is(G(4), I_BIRCH_LOG, 1) && is(RES, I_BIRCH_PLANKS, 4));
+    // Middle drag: creative only, fills each slot.
+    inv = table();
+    CUR = st(I_DIRT, 10);
+    drag(&inv, 2, (int[]){37, 38}, 2, false);
+    CHECK(is(H(0), 0, 0) && is(CUR, I_DIRT, 10));
+    drag(&inv, 2, (int[]){37, 38}, 2, true);
+    CHECK(is(H(0), I_DIRT, 64) && is(H(1), I_DIRT, 64) && is(CUR, 0, 0));
+    // Any other click during a drag cancels it and does nothing.
+    inv = table();
+    CUR = st(I_DIRT, 4);
+    CHECK(click(&inv, -999, 0, 5) && click(&inv, 37, 1, 5));
+    CHECK(click(&inv, 38, 0, 0) && is(H(1), 0, 0) && is(CUR, I_DIRT, 4));
+    CHECK(click(&inv, -999, 2, 5) && is(H(0), 0, 0) && is(CUR, I_DIRT, 4));
+    // Out-of-order buttons reset the drag.
+    CHECK(click(&inv, 37, 1, 5) && click(&inv, -999, 2, 5) && is(H(0), 0, 0));
+    CHECK(click(&inv, -999, 0, 5) && click(&inv, -999, 0, 5) && click(&inv, 37, 1, 5));
+    CHECK(click(&inv, -999, 2, 5) && is(H(0), 0, 0) && is(CUR, I_DIRT, 4));
+    CHECK(click(&inv, -999, 0, 5) && click(&inv, 37, 1, 5) && click(&inv, -999, 3, 5));
+    CHECK(click(&inv, -999, 2, 5) && is(H(0), 0, 0) && !inv.drag);
+    CUR = (stack_t){0};
+    CHECK(click(&inv, -999, 0, 5) && !inv.drag); // nothing to drag
+    CHECK(!click(&inv, -999, 11, 5));
+    // Closing the window ends a drag.
+    CUR = st(I_DIRT, 4);
+    CHECK(click(&inv, -999, 0, 5) && click(&inv, 37, 1, 5) && inventory_close(&inv));
+    CHECK(!inv.drag && !inv.drag_set && !inv.window);
+}
+
+static void collect(void) {
+    inventory_t inv = table();
+    G(0) = st(I_DIRT, 3);
+    G(5) = st(I_DIRT, 64);
+    H(0) = st(I_DIRT, 10);
+    H(8) = st(I_DIRT, 20);
+    CUR = st(I_DIRT, 5);
+    // Grid first, then the hotbar, full stacks only in the second pass.
+    CHECK(click(&inv, 41, 0, 6));
+    CHECK(is(CUR, I_DIRT, 64) && is(G(0), 0, 0) && is(H(0), 0, 0) && is(H(8), 0, 0) && is(G(5), I_DIRT, 38));
+    // Button 1 scans backwards.
+    inv = table();
+    G(0) = st(I_DIRT, 30);
+    H(8) = st(I_DIRT, 30);
+    CUR = st(I_DIRT, 10);
+    CHECK(click(&inv, 41, 1, 6) && is(CUR, I_DIRT, 64) && is(H(8), 0, 0) && is(G(0), I_DIRT, 6));
+    // Never from the result; only when the clicked slot is empty.
+    inv = table();
+    G(0) = st(I_OAK_LOG, 1);
+    H(0) = st(I_OAK_PLANKS, 2);
+    inventory_update_result(&inv);
+    CUR = st(I_OAK_PLANKS, 1);
+    CHECK(click(&inv, 37, 0, 6) && is(CUR, I_OAK_PLANKS, 1));
+    CHECK(click(&inv, 38, 0, 6) && is(CUR, I_OAK_PLANKS, 3) && is(G(0), I_OAK_LOG, 1) && is(RES, I_OAK_PLANKS, 4));
+    CHECK(click(&inv, 0, 0, 6) && is(CUR, I_OAK_PLANKS, 3)); // result holds an item
+    H(1) = st(I_OAK_PLANKS, 1);
+    CHECK(click(&inv, 20, 0, 6) && is(CUR, I_OAK_PLANKS, 4)); // locked slot: allowed, not a source
+    CHECK(click(&inv, -999, 0, 6) && click(&inv, -1, 0, 6) && is(CUR, I_OAK_PLANKS, 4));
+    CUR = (stack_t){0};
+    CHECK(click(&inv, 38, 0, 6) && is(CUR, 0, 0));
+    // Player menu order: 2x2 grid, hotbar, offhand.
+    inv = (inventory_t){0};
+    OFF = st(I_COAL, 40);
+    H(5) = st(I_COAL, 40);
+    G(4) = st(I_COAL, 40);
+    CUR = st(I_COAL, 1);
+    CHECK(click(&inv, 36, 0, 6) && is(CUR, I_COAL, 64) && is(G(4), 0, 0) && is(H(5), I_COAL, 17) && is(OFF, I_COAL, 40));
+}
+
+static void storage(void) {
+    inventory_t inv = {0};
+    inv.held = 3;
+    H(0) = st(I_DIRT, 10);
+    H(3) = st(I_DIRT, 10);
+    CHECK(!inventory_add(&inv, st(I_DIRT, 5)) && is(H(3), I_DIRT, 15) && is(H(0), I_DIRT, 10));
+    OFF = st(I_COAL, 10);
+    CHECK(!inventory_add(&inv, st(I_COAL, 1)) && is(OFF, I_COAL, 11));
+    inv.held = 2; // an empty selected slot isn't preferred
+    CHECK(!inventory_add(&inv, st(I_APPLE, 1)) && is(H(1), I_APPLE, 1));
+    CHECK(!inventory_add(&inv, st(I_DIRT, 110)) && is(H(0), I_DIRT, 64) && is(H(3), I_DIRT, 64));
+    CHECK(is(H(2), I_DIRT, 7));
+    for (int i = 4; i < 9; ++i) H(i) = st(I_STONE_AXE, 1);
+    CHECK(inventory_add(&inv, st(I_STICK, 3)) == 3); // full: no main inventory
+    CHECK(!inventory_add(&inv, st(I_DIRT, 57)) && inventory_add(&inv, st(I_DIRT, 1)) == 1);
+
+    // Closing the player menu returns the cursor and grid; leftovers stay put.
+    inv = (inventory_t){0};
+    G(0) = st(I_APPLE, 2);
+    G(4) = st(I_COAL, 3);
+    CUR = st(I_STICK, 5);
+    for (int i = 0; i < 8; ++i) H(i) = st(I_DIRT, 64);
+    CHECK(inventory_close(&inv) && is(H(8), I_STICK, 5) && is(G(0), I_APPLE, 2) && is(G(1), I_COAL, 3));
+    CHECK(is(CUR, 0, 0) && !inv.window);
+    // The table shows them in its grid.
+    inventory_open_table(&inv);
+    CHECK(inv.window && is(inventory_view(&inv, 1), I_APPLE, 2) && is(inventory_view(&inv, 2), I_COAL, 3));
+    // A full table stays open, unchanged.
+    for (int i = 2; i < 9; ++i) G(i) = st(I_STONE_AXE, 1);
+    inventory_t before = inv;
+    CHECK(!inventory_close(&inv) && !memcmp(&inv, &before, sizeof inv));
+    H(0) = (stack_t){0};
+    for (int i = 4; i < 9; ++i) G(i) = (stack_t){0};
+    CUR = st(I_WOODEN_AXE, 1);
+    CHECK(inventory_close(&inv) && !inv.window && is(H(0), I_WOODEN_AXE, 1)); // cursor first
+    CHECK(is(G(0), I_APPLE, 2) && is(G(1), I_COAL, 3) && is(G(3), I_STONE_AXE, 1) && is(G(4), I_STONE_AXE, 1));
+    CHECK(is(CUR, 0, 0));
+    for (int i = 0; i < 9; ++i) CHECK(i == 0 || i == 1 || i == 3 || i == 4 || !G(i).count);
 }
 
 static void recipes(void) {
@@ -63,42 +361,14 @@ static void recipes(void) {
     CHECK(craft_match(g, 2).item == I_STICK);
     g[0] = (stack_t){I_STICK, 1};
     CHECK(!craft_match(g, 2).count);
-
-    inventory_t inv = {.window = 1};
-    CHECK(inventory_slot(&inv, 10) == &inv.slots[9]);
-    CHECK(inventory_slot(&inv, 45) == &inv.slots[44]);
-    stack_t stone = {I_COBBLESTONE, 2}, stick = {I_STICK, 2};
-    inv.grid[1] = inv.grid[2] = inv.grid[5] = stone;
-    inv.grid[4] = inv.grid[7] = stick;
-    CHECK(craft_match(inv.grid, 3).item == I_STONE_AXE); // shifted, mirrored
-    inv.grid[8] = stick;
-    CHECK(!craft_match(inv.grid, 3).item);
-    CHECK(inventory_click(&inv, 9, 1, 4));
-    CHECK(inv.slots[0].item == I_STONE_AXE);
-    CHECK(!inventory_click(&inv, 0, 0, 4) && inv.grid[1].count == 2);
-    CHECK(!inventory_click(&inv, 0, 1, 4) && inv.grid[1].count == 2);
-    CHECK(inventory_click(&inv, 0, 0, 0));
-    CHECK(inv.cursor.item == I_STONE_AXE && inv.grid[1].count == 1);
-    CHECK(inventory_click(&inv, 0, 0, 0) && inv.grid[1].count == 1);
-    inventory_close(&inv);
-    CHECK(!inv.window && !inv.slots[0].item && !inv.grid[1].item);
-    CHECK(inv.slots[36].count == 3 && inv.slots[37].count == 2 && inv.slots[38].item == I_STONE_AXE);
-
-    inv = (inventory_t){0};
-    inv.cursor = (stack_t){I_SPRUCE_LOG, 20};
-    CHECK(inventory_click(&inv, 4, 0, 0));
-    CHECK(inv.slots[0].count == 4 && inv.slots[0].item == I_SPRUCE_PLANKS);
-    CHECK(inventory_click(&inv, 0, 0, 1));
-    CHECK(!inv.slots[4].count && !inv.slots[0].count);
-    CHECK(inv.slots[36].count == 64 && inv.slots[37].count == 16);
-    for (int i = MAIN; i < OFFHAND; ++i) inv.slots[i] = (stack_t){I_DIRT,64};
-    inv.slots[36] = (stack_t){I_OAK_PLANKS,61};
-    inv.cursor = (stack_t){I_OAK_LOG,2};
-    CHECK(inventory_click(&inv, 1, 0, 0) && inventory_click(&inv, 0, 0, 1));
-    CHECK(inv.slots[1].count == 2 && inv.slots[36].count == 61);
-    inv.slots[36].count = 60;
-    CHECK(inventory_click(&inv, 0, 0, 1));
-    CHECK(inv.slots[1].count == 1 && inv.slots[36].count == 64);
+    // The 2x2 grid ignores cells outside it, even if a bug left items there.
+    inventory_t inv = {0};
+    G(2) = st(I_OAK_LOG, 1);
+    inventory_update_result(&inv);
+    CHECK(is(RES, 0, 0));
+    G(4) = st(I_OAK_LOG, 1);
+    inventory_update_result(&inv);
+    CHECK(is(RES, I_OAK_PLANKS, 4));
 }
 
 static uint32_t random32(void) {
@@ -109,60 +379,130 @@ static uint32_t random32(void) {
     return seed;
 }
 
-static int total(inventory_t *inv) {
+static int value(const inventory_t *inv, int (*weight)(int)) {
     int n = 0;
-    // Include hidden personal grid, armor and offhand even at the table.
-    for (int i = 1; i <= SLOT_COUNT + 9; ++i) {
-        stack_t s = i < SLOT_COUNT ? inv->slots[i] :
-                    i == SLOT_COUNT ? inv->cursor : inv->grid[i - SLOT_COUNT - 1];
+    for (int i = 1; i < INV_STORE; ++i) {  // all storage except the result
+        stack_t s = inv->s[i];
         CHECK((s.item == 0) == (s.count == 0) && s.count <= stack_limit(s.item));
-        n += s.count;
+        if (s.count) n += s.count * weight(s.item);
     }
+    if (!inv->window)
+        for (int i = 0; i < 9; ++i) CHECK(i == 0 || i == 1 || i == 3 || i == 4 || !inv->s[INV_GRID + i].count);
+    stack_t r = inv->s[INV_RESULT];
+    inventory_t copy = *inv;
+    inventory_update_result(&copy);
+    CHECK(r.item == copy.s[INV_RESULT].item && r.count == copy.s[INV_RESULT].count);
+    CHECK(!(inv->drag_set >> INV_STORE) && !(inv->drag_set & 1) && (inv->drag || !inv->drag_set));
     return n;
 }
 
-static void anti_dupe(void) {
-    // Use non-recipe items: actual crafting can multiply the number of items.
-    const int items[] = {I_DIRT, I_APPLE, I_STONE_AXE, I_DIAMOND, I_WHEAT_SEEDS};
-    const int modes[] = {0,0,0,1,2,4,5};
-    for (int trial = 0; trial < 200; ++trial) {
-        inventory_t inv = {.window = trial % 2};
-        for (int i = MAIN; i < OFFHAND; ++i) {
-            int item = items[random32()%5];
-            inv.slots[i] = (stack_t){item, 1 + random32()%stack_limit(item)};
+static int one(int item) { return 1; }
+
+// Logs, planks and sticks only make recipes whose value is conserved.
+static int wood(int item) {
+    switch (item) {
+    case I_OAK_LOG: case I_BIRCH_LOG: case I_CRAFTING_TABLE: case I_WOODEN_PICKAXE: case I_WOODEN_AXE: return 24;
+    case I_OAK_PLANKS: case I_BIRCH_PLANKS: return 6;
+    case I_STICK: return 3;
+    case I_WOODEN_SHOVEL: return 12;
+    case I_WOODEN_SWORD: return 15;
+    case I_CHEST: return 48;
+    case I_LADDER: return 7;
+    }
+    fprintf(stderr, "unexpected item %d\n", item);
+    exit(EXIT_FAILURE);
+}
+
+// Biased towards the result, the grid and the hotbar.
+static int random_slot(void) {
+    int r = random32() % 64;
+    if (r < 8) return 0;
+    if (r < 20) return 1 + random32() % 9;
+    r -= 14;
+    return r == 46 ? -999 : r == 47 ? -1 : r > 47 ? 36 + random32() % 10 : r;
+}
+
+// Random clicks over every mode, with drag bursts and window changes. Items are
+// conserved apart from intentional drops (counted here) and crafting, whose
+// value in wood is conserved.
+static int property(const int *items, int kinds, int (*weight)(int), bool drops, uint32_t trials, int sparse) {
+    int crafts = 0;
+    for (uint32_t trial = 0; trial < trials; ++trial) {
+        inventory_t inv = {.window = trial % 2, .held = trial % 9};
+        for (int i = INV_GRID; i < INV_CURSOR; ++i) {
+            bool grid = i < INV_HOTBAR;
+            if (random32() % (grid ? 8 : sparse) != 0 || (!inv.window && i < INV_HOTBAR && i != 1 && i != 2 && i != 4 && i != 5)) continue;
+            int item = items[random32() % kinds];
+            inv.s[i] = (stack_t){item, 1 + random32() % stack_limit(item)};
         }
-        int before = total(&inv);
-        for (int i = 0; i < 500; ++i) {
-            int mode = modes[random32()%7];
-            int slot = random32() % 50;
-            int button = random32() % (mode == 2 ? 9 : 2);
-            int dropped = 0;
-            if (mode == 0 && slot == 49)
-                dropped = button ? !!inv.cursor.count : inv.cursor.count;
-            if (mode == 4 && slot > 0 && slot < SLOT_COUNT && !inv.cursor.count) {
-                int n = inventory_slot(&inv, slot)->count;
-                dropped = button ? n : !!n;
+        inventory_update_result(&inv);
+        int before = value(&inv, weight);
+        for (int step = 0; step < 120000 / (int)trials; ++step) {
+            int r = random32() % 100, mode, slot = random_slot(), button;
+            if (r < 2) {
+                bool open = inv.window;
+                if (open || random32() % 2) {
+                    if (inventory_close(&inv)) CHECK(!inv.window);
+                    else CHECK(open && inv.window);
+                } else inventory_open_table(&inv);
+                int after = value(&inv, weight);
+                CHECK(after == before);
+                continue;
             }
-            inventory_click(&inv, slot == 49 ? -999 : slot, button, mode);
-            int after = total(&inv);
+            if (r < 12) { // a whole drag
+                static const int types[] = {0, 1, 2};
+                int type = types[random32() % 3], n = random32() % 6;
+                inventory_click(&inv, -999, type * 4, 5, false);
+                for (int k = 0; k < n; ++k) inventory_click(&inv, random_slot(), type * 4 + 1, 5, false);
+                CHECK(inventory_click(&inv, -999, type * 4 + 2, 5, false));
+                int after = value(&inv, weight);
+                CHECK(after == before);
+                continue;
+            }
+            mode = random32() % 7;
+            switch (mode) {
+            case 2: button = random32() % 10; if (button == 9) button = 40; break;
+            case 3: button = 2; break;
+            case 5: { static const int b[] = {0,1,2,4,5,6,8,9,10,3}; button = b[random32() % 10]; break; }
+            default: button = random32() % 2;
+            }
+            if (!drops && (mode == 4 || ((mode == 0 || mode == 1) && slot == -999))) continue;
+            int dropped = 0, i = inventory_index(inv.window, slot);
+            stack_t c = inv.s[INV_CURSOR];
+            if (!inv.drag && (mode == 0 || mode == 1) && slot == -999)
+                dropped = (button ? (c.count ? 1 : 0) : c.count) * (c.count ? weight(c.item) : 0);
+            if (!inv.drag && mode == 4 && !c.count && i > INV_RESULT && inv.s[i].count) {
+                stack_t s = inv.s[i];
+                dropped = (button ? s.count : 1) * weight(s.item);
+            }
+            CHECK(drops || !dropped);
+            int count_before = value(&inv, one);
+            bool ok = inventory_click(&inv, slot, button, mode, false);
+            CHECK(ok || mode == 2 || mode == 5);
+            if (value(&inv, one) != count_before && !dropped) ++crafts;
+            int after = value(&inv, weight);
             CHECK(after == before - dropped);
             before = after;
         }
-        inventory_close(&inv);
-        CHECK(total(&inv) == before);
+        while (!inventory_close(&inv)) { // empty some hotbar slots to make room
+            for (int i = 0; i < 9; ++i)
+                if (inv.s[INV_HOTBAR + i].count) before -= inv.s[INV_HOTBAR + i].count * weight(inv.s[INV_HOTBAR + i].item);
+            memset(&inv.s[INV_HOTBAR], 0, 9 * sizeof(stack_t));
+        }
+        CHECK(value(&inv, weight) == before);
     }
+    return crafts;
 }
 
-static void full_table(void) {
-    inventory_t inv = {.window = 1};
-    for (int i = MAIN; i < OFFHAND; ++i) inv.slots[i] = (stack_t){I_DIRT,64};
-    for (int i = 0; i < 5; ++i) inv.grid[i] = (stack_t){I_STONE_AXE,1};
-    inv.cursor = (stack_t){I_APPLE,1};
-    CHECK(!inventory_close(&inv) && inv.window && inv.grid[4].count && inv.cursor.item == I_APPLE);
-    inv.slots[MAIN] = (stack_t){0};
-    CHECK(inventory_close(&inv) && !inv.window && inv.cursor.item == I_APPLE);
-    CHECK(inv.slots[MAIN].item == I_STONE_AXE && total(&inv) == 35*64 + 6);
-    CHECK(inventory_close(&inv) && total(&inv) == 35*64 + 6);
+static void conservation(void) {
+    const int plain[] = {I_DIRT, I_APPLE, I_STONE_AXE, I_DIAMOND, I_WHEAT_SEEDS};
+    CHECK(!property(plain, 5, one, true, 200, 2));
+    // Wood never vanishes. Crafting results are taken by clicks, shift-clicks,
+    // hotbar swaps and collected into stacks.
+    const int woods[] = {I_OAK_LOG, I_OAK_LOG, I_OAK_LOG, I_OAK_PLANKS, I_BIRCH_PLANKS, I_STICK};
+    int crafts = property(woods, 6, wood, false, 2000, 5);
+    CHECK(crafts > 300);
+    printf("wood property test: %d clicks changed the item count by crafting\n", crafts);
 }
 
 static void mining(void) {
@@ -201,18 +541,51 @@ static void damage(void) {
     CHECK(!life_move(&l, 100, true, false) && !l.health);
     life_spawn(&l, 120);
     CHECK(l.health == 20 && !life_move(&l, -20, false, true));
-    CHECK(life_move(&l, -20, false, false) == 20);
+    CHECK(!life_move(&l, -20, false, false)); // the server handles the void
     life_spawn(&l, 120);
-    CHECK(l.health == 20 && l.grounded && l.peak == 120);
+    CHECK(l.health == 20 && l.grounded && l.peak == 120 && !l.void_streak && !l.safe_fall);
+}
+
+static void void_falls(void) {
+    life_t l;
+    life_spawn(&l, 120);
+    uint32_t t = 4000000000u; // across the 32-bit wrap
+    CHECK(life_void(&l, t) == 3 && l.safe_fall);
+    CHECK(life_void(&l, t + 1000) == 6);
+    CHECK(life_void(&l, t + 1000 + VOID_STREAK_MS - 1) == 12);
+    CHECK(life_void(&l, t + 300000) == 3);           // two minutes later: reset
+    CHECK(life_void(&l, t + 300001) == 6);
+    CHECK(life_void(&l, t + 300002) == 12);
+    CHECK(life_void(&l, t + 300003) == 24);
+    CHECK(life_void(&l, t + 300004) == 24);          // capped, always lethal
+    // Returned from the void: the long fall back doesn't hurt...
+    l.peak = 180;
+    l.grounded = true; // as after a teleport
+    CHECK(!life_move(&l, 180, true, false) && l.safe_fall); // a client may claim ground mid-air
+    CHECK(!life_move(&l, 170, false, false) && l.safe_fall);
+    CHECK(!life_move(&l, 130, true, false) && !l.safe_fall);
+    // ...but the next real drop does.
+    CHECK(!life_move(&l, 140, false, false));
+    CHECK(life_move(&l, 130, true, false) == 7);
+    // A respawn ends the streak.
+    life_spawn(&l, 120);
+    CHECK(life_void(&l, 5) == 3);
 }
 
 int main(void) {
-    clicks();
+    layout();
+    pickup_clicks();
+    quick_moves();
+    result_clicks();
+    swaps_clones_throws();
+    drags();
+    collect();
+    storage();
     recipes();
-    anti_dupe();
-    full_table();
+    conservation();
     mining();
     damage();
-    puts("Survival checks passed, including 100000 random clicks");
+    void_falls();
+    puts("Survival checks passed, including 240000 random clicks");
     return 0;
 }
