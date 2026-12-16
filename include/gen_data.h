@@ -62,7 +62,7 @@
 // Pre-framed configuration packets (length-prefixed, ready to send)
 extern const uint8_t GEN_KNOWN_PACKS[25];
 extern const uint8_t GEN_REGISTRIES[2089];
-extern const uint8_t GEN_TAGS[311];
+extern const uint8_t GEN_TAGS[2337];
 
 // Sorted (item id, block state) pairs
 typedef struct { uint16_t item; uint16_t state; } item_block_t;

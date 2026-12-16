@@ -9,7 +9,9 @@
 // ============================================================
 
 // --- Network ---
+#ifndef SERVER_PORT
 #define SERVER_PORT           25565
+#endif
 #define MAX_PLAYERS           4       // simultaneous players in the world
 #define MAX_CONNS             (MAX_PLAYERS + 2) // + spare slots for status pings / logins
 #define RECV_BUF_SIZE         2048    // per-connection inbound packet buffer
@@ -26,7 +28,7 @@
 #define VIEW_RADIUS           4       // chunks sent around each player (square radius)
 #define WORLD_SEED            0xB5A11E5u
 #define WORLD_LIMIT           512     // |x|,|z| beyond this is empty sky (islands live inside)
-#define VOID_Y                -16     // falling below this teleports you back to spawn
+#define VOID_Y                -16     // void death (creative teleports to spawn)
 
 // --- Floating islands ---
 #define ISLAND_COUNT          12

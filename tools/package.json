@@ -1,1 +1,1 @@
-{ "name": "bareskies-tools", "private": true, "dependencies": { "mineflayer": "^4.39.1" } }
+{ "name": "bareskies-tools", "private": true, "dependencies": { "mineflayer": "^4.39.1", "minecraft-data": "3.120.0" } }
