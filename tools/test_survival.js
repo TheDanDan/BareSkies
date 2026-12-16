@@ -282,9 +282,9 @@ async function run () {
   const hit = once(client, 'damage_event')
   const hurt = once(client, 'hurt_animation')
   const health = once(client, 'update_health')
-  move(pos.offset(1.5, 8, 0.5), false)
+  move(pos.offset(1.5, 11, 0.5), false)
   move(pos.offset(1.5, 0, 0.5), true)
-  assert.equal((await health)[0].health, 15)
+  assert.equal((await health)[0].health, 15) // (11 - 5) * 0.75 -> 5
   assert.equal((await hurt)[0].entityId, bot.entity.id)
   const fall = (await hit)[0].sourceTypeId
 

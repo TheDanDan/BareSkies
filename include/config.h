@@ -30,6 +30,11 @@
 #define WORLD_LIMIT           1536    // |x|,|z| beyond this is empty sky (islands live inside)
 #define VOID_Y                -16     // below this, players return from the sky (survival takes damage)
 #define VOID_RETURN_RISE      32      // blocks above the ground a void fall returns you to
+// Gentler falls than vanilla (gravity 0.08, safe 3, x1): sent as player attributes and
+// mirrored by the server's own fall-damage check.
+#define PLAYER_GRAVITY        0.07    // blocks/tick^2; jumps reach ~1.4 blocks
+#define SAFE_FALL_DISTANCE    5       // blocks fallen before damage starts
+#define FALL_DAMAGE_MULT      0.75
 
 // --- Floating islands ---
 #define ISLAND_COUNT          13

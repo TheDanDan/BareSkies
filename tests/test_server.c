@@ -239,7 +239,7 @@ static void play(void) {
         CHECK(p->y == 200 && p->life.health == 20);
         CHECK(world_set_block(0, 201 + i%2, 0, B_AIR));
     }
-    move(208, false);
+    move(211, false); // (11 - 5) * 0.75 rounds up to 5
     move(200, true);
     CHECK(p->life.health == 15 && damage_id == DAMAGE_FALL);
     hurt(0, 1, HURT_GENERIC);
@@ -272,12 +272,13 @@ static void play(void) {
     move(top - 10, false);
     move(top - VOID_RETURN_RISE, true); // a long fall, but no damage
     CHECK(p->life.health == 11 && !p->life.safe_fall);
-    move(top - VOID_RETURN_RISE + 8, false);
+    move(top - VOID_RETURN_RISE + 12, false);
     move(top - VOID_RETURN_RISE, true); // later falls hurt again
-    CHECK(p->life.health == 6 && damage_id == DAMAGE_FALL);
+    CHECK(p->life.health == 5 && damage_id == DAMAGE_FALL); // (12 - 5) * 0.75 -> 6
     ms += VOID_STREAK_MS - 1;
     move(-30, false); // 6 more: died, respawned at once
     CHECK(seen[S_COMBAT_DEATH] == deaths + 1 && seen[S_RESPAWN] == respawns + 1);
+    CHECK(seen[0x7C] >= 2); // attributes sent on join and again after the respawn
     CHECK(p->life.health == 20 && p->y == g_world.spawn_y && damage_id == DAMAGE_VOID);
     // The inventory is kept and the table that couldn't close reopens.
     CHECK(inv->window && seen[S_OPEN_SCREEN] == 3 && inv->s[INV_GRID + 5].count);

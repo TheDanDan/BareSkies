@@ -11,7 +11,7 @@ int life_move(life_t *life, double y, bool grounded, bool creative) {
     int damage = 0;
     bool landed = grounded && !life->grounded;
     if (landed && !creative && !life->safe_fall) {
-        double fall = life->peak - y - 3;
+        double fall = (life->peak - y - SAFE_FALL_DISTANCE) * FALL_DAMAGE_MULT;
         if (fall >= 20) damage = 20;
         else if (fall > 0) {
             damage = (int)fall;

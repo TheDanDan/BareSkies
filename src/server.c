@@ -55,6 +55,7 @@
 #define S_SET_HELD            0x62
 #define S_SET_TIME            0x6A
 #define S_SYSTEM_CHAT         0x72
+#define S_UPDATE_ATTRIBUTES   0x7C
 // serverbound
 #define C_CFG_CLIENT_INFO     0x00
 #define C_CFG_FINISH_ACK      0x03
@@ -420,6 +421,22 @@ static void send_abilities(int c) {
     pk_send(c);
 }
 
+// Attribute ids (1.21.8 registry order) the client uses for movement and fall damage.
+static void send_attributes(int c) {
+    static const struct { uint8_t id; double v; } attrs[] = {
+        {11, FALL_DAMAGE_MULT}, {14, PLAYER_GRAVITY}, {24, SAFE_FALL_DISTANCE},
+    };
+    wbuf_t *w = pk(S_UPDATE_ATTRIBUTES);
+    wb_varint(w, s_conn[c].eid);
+    wb_varint(w, 3);
+    for (int i = 0; i < 3; ++i) {
+        wb_varint(w, attrs[i].id);
+        wb_f64(w, attrs[i].v);
+        wb_varint(w, 0);                // no modifiers
+    }
+    pk_send(c);
+}
+
 static void send_health(int c) {
     wbuf_t *w = pk(S_SET_HEALTH);
     wb_f32(w, s_conn[c].life.health);
@@ -477,6 +494,7 @@ static void join_world(int c) {
     wb_f32(w, 1);
     pk_send(c);
     send_abilities(c);
+    send_attributes(c);
     send_health(c);
     send_inventory(c);
 
@@ -842,6 +860,7 @@ static void respawn(int c) {
     p->bx = p->x; p->by = p->y; p->bz = p->z;
     p->byaw = p->bpitch = 0;
     send_spawn_entity(-1, p);
+    send_attributes(c);                 // a respawn resets the client's attributes
     send_health(c);
     if (p->inv.window) reopen_table(c);
     else send_inventory(c);

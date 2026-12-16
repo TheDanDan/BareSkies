@@ -533,10 +533,10 @@ static void damage(void) {
     CHECK(!life_move(&l, 119, false, false));
     CHECK(!life_move(&l, 117, true, false) && l.health == 20);
     CHECK(!life_move(&l, 119.1, false, false));
-    CHECK(life_move(&l, 110, true, false) == 7);
+    CHECK(life_move(&l, 110, true, false) == 4); // (9.1 - 5) * 0.75, rounded up
     CHECK(!life_move(&l, 110, true, false) && l.health == 20);
     CHECK(!life_move(&l, 105, false, false));
-    CHECK(life_move(&l, 80, true, false) == 20);
+    CHECK(life_move(&l, 75, true, false) == 20);
     l.health = 0;
     CHECK(!life_move(&l, 100, true, false) && !l.health);
     life_spawn(&l, 120);
@@ -566,7 +566,7 @@ static void void_falls(void) {
     CHECK(!life_move(&l, 130, true, false) && !l.safe_fall);
     // ...but the next real drop does.
     CHECK(!life_move(&l, 140, false, false));
-    CHECK(life_move(&l, 130, true, false) == 7);
+    CHECK(life_move(&l, 130, true, false) == 4);
     // A respawn ends the streak.
     life_spawn(&l, 120);
     CHECK(life_void(&l, 5) == 3);
