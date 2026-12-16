@@ -7,26 +7,42 @@
 #include "config.h"
 
 // Bump whenever generation changes: saves made by another version are discarded.
-#define WORLDGEN_VERSION 1
+#define WORLDGEN_VERSION 2
+#define ISLAND_LANDING_RISE 4 // level 3x3 centre above the surface base
+
+typedef struct {
+    int8_t dx, dz;
+    uint8_t radius;
+    uint16_t inv_r2;     // ceil(2^19 / radius^2), minimum radius 4
+} lobe_t;
 
 typedef struct {
     int16_t x, z;        // centre (block coords)
-    int16_t top;         // surface height at centre
-    uint8_t r;           // base radius
-    uint8_t depth;       // underside depth at centre
+    int16_t top;         // section-aligned surface base
+    uint8_t r, reach;    // core radius and conservative horizontal extent
+    uint8_t depth;
     uint8_t biome;       // network biome id (BIOME_*)
+    uint8_t parent;      // visible neighbour toward home (0 for home)
+    uint8_t lobe_count;
+    lobe_t lobes[4];
+    int8_t peak_x, peak_z; // underside offset
+    uint8_t spire;
 } island_t;
 
 typedef struct {
     uint32_t seed;
     uint8_t  island_count;
     island_t islands[ISLAND_COUNT];
+    uint8_t phase[ISLAND_COUNT]; // 0 overworld, 1 Nether
     int32_t  spawn_x, spawn_y, spawn_z;
 } world_t;
 
 extern world_t g_world;
 
 void world_init(uint32_t seed);
+#ifdef PLATFORM_PC
+void world_init_fallback(uint32_t seed); // exercise the recovery layout in host tests
+#endif
 
 // ---- player edits (stored in edits.c) ----
 
@@ -36,14 +52,13 @@ bool world_set_block(int32_t x, int32_t y, int32_t z, uint16_t state);
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z);
 
 // ---- chunk generation ----
-#define CG_MAX_TREES   24
+#define CG_MAX_TREES   16
 
 typedef struct {
     int8_t  lx, lz;      // trunk position relative to chunk origin (may be outside 0..15)
     int16_t y;           // first trunk block
     uint8_t type;        // TREE_*
     uint8_t height;      // trunk height
-    uint8_t var;         // shape variation bits
 } tree_t;
 
 typedef struct {
@@ -51,6 +66,8 @@ typedef struct {
     int16_t  top[256];   // surface block y per column (index lz*16+lx); -1 if no island
     int16_t  bot[256];   // lowest block y
     uint8_t  biome[256];
+    uint8_t  surface[256]; // phase-dependent material region
+    uint8_t  grotto[256];  // horizontal distance squared to cavity, or 255
     uint8_t  edge[256];  // 0 at island centre .. 255 at the rim
     uint8_t  chunk_biome;
     int16_t  min_y, max_y;   // vertical extent of anything in this chunk (incl. trees, edits)

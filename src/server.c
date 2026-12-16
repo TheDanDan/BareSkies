@@ -467,7 +467,7 @@ static void handle_command(int c, const char *cmd) {
         for (int i = 0; i < g_world.island_count; i++) {
             const island_t *is = &g_world.islands[i];
             snprintf(buf, sizeof(buf), "\u00a77#%d \u00a7f%s \u00a77at %d %d %d (r=%d)", i,
-                     bn[is->biome % 5], is->x, is->top + 1, is->z, is->r);
+                     bn[is->biome % 5], is->x, is->top + ISLAND_LANDING_RISE + 1, is->z, is->r);
             system_chat(c, buf);
         }
     } else if (!strncmp(cmd, "island ", 7)) {
