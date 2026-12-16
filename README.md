@@ -11,13 +11,17 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 - Floating islands generated on demand from a seed, integer math only. No chunks are stored in RAM.
   Island types are meadow, forest, desert, snowy and cherry, with trees, flowers, cacti, ores and amethyst under the islands.
 - Vanilla clouds render *below* the islands (custom dimension `cloud_height`): that's the sea of clouds
-- Creative building: break and place any block. Edits are kept as a delta list on top of the seed.
+- Players join in survival. Mine blocks, collect drops, craft in the 2×2 inventory grid or use a crafting table for 3×3 recipes.
+- Falls cost health after three blocks. The void kills survival players and returns creative players to spawn.
+- Hunger stays full. You keep your inventory through death, but disconnecting clears it. Drops go straight into storage and are lost if it is full.
 - Multiplayer: up to 4 players see each other move, plus chat and tab list
-- Commands: `/spawn`, `/islands`, `/island <n>`, `/seed`
+- Commands include `/spawn`, `/islands`, `/island <n>`, `/seed`. Anyone can use `/gamemode creative` and `/gamemode survival` for testing.
 - Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
-- Chunk streaming around each player, keep-alive, and falling into the void sends you back to spawn
+- Chunk streaming around each player and keep-alive
 
-Resources on the Pico: about 112 KB of flash and 79 KB of static RAM. A chunk takes about 6 ms to generate and averages about 360 B on the wire after compression (`/perf`).
+The Pico release build uses about 82 KiB of flash and 88 KiB of static RAM. A chunk takes about 6 ms to generate and averages about 360 B on the wire after compression (`/perf`).
+
+To get started, turn an oak, birch, spruce or cherry log into four planks. Fill the 2×2 grid with planks to make a crafting table. Other recipes include sticks, wooden and stone tools, swords, torches, ladders, chests and furnaces. Chests and furnaces are decorative for now. Tools have no durability cost.
 
 ## Running on a Pico
 
@@ -49,9 +53,11 @@ cmake -S . -B build_pc -G Ninja && cmake --build build_pc
 
 `tools/test_bot.js` is an end-to-end test using mineflayer (a 1.21.8 protocol implementation).
 It logs in, decodes every chunk, checks the terrain, digs a block and runs commands.
+Run `tools/test_survival.js` against a fresh PC world to check mining, crafting, placement, damage and respawn. Both tests modify the world.
 
 ```sh
 cd tools && npm install && node test_bot.js 127.0.0.1 25565
+node test_survival.js 127.0.0.1 25565
 ```
 
 ## Verification
@@ -69,14 +75,18 @@ ctest --test-dir build_pc                # C tests (vectors, fuzz, worldgen, edi
 
 ```
 src/server.c    protocol state machine, play logic, multiplayer sync
+src/inventory.c inventory clicks and crafting recipes
+src/survival.c  mining, harvest rules, health and fall damage
 src/chunk.c     chunk packet serializer (streams in two passes, so it needs only one 8 KB buffer)
 src/world.c     island layout, terrain, trees and decorations, block edits
 src/mcbuf.c     wire format (VarInt, big-endian, strings, positions)
 src/gen_data.c  generated: registries, tags, block and item ids (tools/gen_data.py)
+src/gen_survival.c  generated: mining and item tables
 src/net_sock.c  PC transport (TCP sockets)
 pico/net_usb.c  Pico transport (USB CDC, multiplexed, framed)
 tools/          bridge, flasher, data generator, test bot
 ```
 
-`tools/gen_data.py` regenerates `src/gen_data.c` from the vanilla server's data generator
-(`java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports --server`).
+To regenerate the committed C tables, run `npm install --prefix tools` for minecraft-data,
+then `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports --server`
+and `python tools/gen_data.py generated` with the 1.21.8 server.
