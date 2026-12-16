@@ -56,6 +56,24 @@
 #define B_PACKED_ICE           11635  // minecraft:packed_ice
 #define B_WATER                   86  // minecraft:water
 #define B_GLOWSTONE             6042  // minecraft:glowstone
+#define B_NETHERRACK            6028  // minecraft:netherrack
+#define B_CRIMSON_NYLIUM       19663  // minecraft:crimson_nylium
+#define B_WARPED_NYLIUM        19646  // minecraft:warped_nylium
+#define B_CRIMSON_FUNGUS       19664  // minecraft:crimson_fungus
+#define B_WARPED_FUNGUS        19647  // minecraft:warped_fungus
+#define B_CRIMSON_ROOTS        19720  // minecraft:crimson_roots
+#define B_WARPED_ROOTS         19649  // minecraft:warped_roots
+#define B_SOUL_SAND             6029  // minecraft:soul_sand
+#define B_SOUL_SOIL             6030  // minecraft:soul_soil
+#define B_BASALT                6032  // minecraft:basalt
+#define B_BLACKSTONE           20520  // minecraft:blackstone
+#define B_NETHER_QUARTZ_ORE    10033  // minecraft:nether_quartz_ore
+#define B_NETHER_GOLD_ORE        135  // minecraft:nether_gold_ore
+#define B_SHROOMLIGHT          19665  // minecraft:shroomlight
+#define B_CRIMSON_STEM         19652  // minecraft:crimson_stem
+#define B_WARPED_STEM          19635  // minecraft:warped_stem
+#define B_NETHER_WART_BLOCK    13567  // minecraft:nether_wart_block
+#define B_WARPED_WART_BLOCK    19648  // minecraft:warped_wart_block
 #define B_AMETHYST             22091  // minecraft:amethyst_block
 #define B_BEDROCK                 85  // minecraft:bedrock
 

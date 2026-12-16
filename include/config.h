@@ -30,10 +30,10 @@
 
 // --- Floating islands ---
 #define ISLAND_COUNT          12
-#define ISLAND_R_MIN          9       // radius in blocks (diameter 18..)
-#define ISLAND_R_MAX          26      // (..52)
-#define ISLAND_Y_MIN          100     // surface height range
-#define ISLAND_Y_MAX          150
+#define ISLAND_R_MIN          9       // core radii, before satellites and coast noise
+#define ISLAND_R_MAX          21
+#define ISLAND_Y_MIN          112     // section-aligned surface bases
+#define ISLAND_Y_MAX          144
 
 // --- Persistence ---
 #define EDIT_MAX_RECORDS      4096    // player edits kept in RAM (4 bytes each, 16 KB)
