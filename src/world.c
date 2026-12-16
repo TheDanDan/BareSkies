@@ -5,8 +5,9 @@
 
 world_t        g_world;
 
-enum { TREE_OAK, TREE_BIRCH, TREE_SPRUCE, TREE_CHERRY, TREE_DARK, TREE_ACACIA,
-       TREE_JUNGLE, TREE_RED_CAP, TREE_BROWN_CAP, TREE_ICE, TREE_CRIMSON, TREE_WARPED };
+enum { TREE_OAK, TREE_BIRCH, TREE_CHERRY, TREE_RED_CAP, TREE_BROWN_CAP, TREE_ICE,
+       TREE_CRIMSON, TREE_WARPED, TREE_PALM, TREE_CRYSTAL, TREE_ANCIENT, TREE_ARCH,
+       TREE_PILLAR, TREE_CLOUD };
 
 // Salts so different features don't correlate.
 #define SALT_NETHER 0x90153D24u
@@ -59,7 +60,7 @@ static inline int min(int a, int b) { return a < b ? a : b; }
 enum { OVERWORLD, CRIMSON, WARPED, SOUL };
 typedef struct {
     int16_t top, bot;
-    uint8_t biome, edge, surface, grotto, base, water;
+    uint8_t biome, edge, surface, cave, base, water;
 } column_t;
 
 // Three independent 6-bit value fields (x and z displacement and relief).
@@ -78,100 +79,118 @@ static uint32_t field(uint32_t s, int x, int z) {
     return blend(a, b, z & 7);
 }
 
-// Each octave displaces by at most two blocks per axis. The Euclidean
-// displacement is strictly less than three blocks per octave.
-static int octaves(const island_t *a) { return 1 + (a->r >= 16); }
 static int warp(int t) { return ((t & 63) * 5 >> 6) - 2; }
 
-static bool surface_at(const island_t *a, int x, int z, column_t *c) {
+// Sample a signed coastline and an independent Q3 height field every four
+// blocks. A chunk shares 25 knots; a point recomputes just its four corners.
+typedef struct { int16_t coast, height; } knot_t;
+static knot_t knot(const island_t *a, int x, int z) {
     int dx = x - a->x, dz = z - a->z;
-    if (iabs(dx) > a->reach || iabs(dz) > a->reach) return false;
     uint32_t f = field(g_world.seed + SALT_EDGE, x, z);
-    int u = dx + warp(f), v = dz + warp(f >> 10);
-    // Broad islands also get a slower, larger bend. Limit the combined
-    // displacement so that conservative bounds and canopy margins still hold.
-    if (octaves(a) == 2) {
-        uint32_t slow = field(g_world.seed + SALT_SPINE, x >> 1, z >> 1);
-        u += warp(slow);
-        v += warp(slow >> 10);
-    }
-    int q = 256, nearest = 0;
+    uint32_t slow = field(g_world.seed + SALT_SPINE, x >> 1, z >> 1);
+    int u = dx + warp(f) + warp(slow);
+    int v = dz + warp(f >> 10) + warp(slow >> 10);
+    int q = 512, second = 512, peak = 0;
     for (int j = 0; j < a->lobe_count; ++j) {
         const lobe_t *l = &a->lobes[j];
         int d = ((sq(u - l->dx) + sq(v - l->dz)) * l->inv_r2) >> 11;
-        if (d < q) { q = d; nearest = j; }
+        if (d < q) { second = q; q = d; }
+        else if (d < second) second = d;
+        if (j && d < 192)
+            peak = max(peak, (192 - d) * (4 + (j & 3)));
     }
-    if (q == 256) return false;
-    int hill = f >> 20;
-    int rise = ((256 - q) * (3 + (hill >> 3))) >> 8;
-    c->edge = q;
+    // Polynomial smooth minimum rounds the saddle between the two nearest
+    // lobes. Limit erosion near the centre so narrow islands keep a landing.
+    int coast = q - (sq(max(0, 256 + q - second)) >> 10) + (int)(f >> 20) - 32;
+    if (max(iabs(dx), iabs(dz)) <= 7) coast = min(coast, 144);
+    // Skew the broad relief across the grid axes and fade into a small
+    // landing. Keep non-cliff knots within two blocks of one another.
+    int relief = field(g_world.seed, (2*x + z) >> 2, (2*z - x) >> 2) >> 20;
+    int height = 16 + (relief >> 1);
+    int dist = max(iabs(dx), iabs(dz));
+    int fade = min(16, max(0, 2 * (dist - 5)));
+    height = 32 + (((height - 32) * fade) >> 4);
+    if (a->shape == PLATEAU)
+        height = sq(dx - a->r / 2) + sq(dz) < sq(a->r / 4 + 9) ? 32 : max(32, height);
+    if (a->shape == MESA && peak > 340) height = 128 + (peak / 300) * 32;
+    if (a->shape == SPIRES) height += peak >> 2;
+    if (dist <= 5) height = ISLAND_LANDING_RISE * 8;
+    return (knot_t){coast, height};
+}
+
+// Keep the factor of eight until after both axes have been interpolated.
+static int lerp8(int a, int b, int t) { return a * (8 - t) + b * t; }
+
+static bool interpolate(const island_t *a, int x, int z, const knot_t *p,
+                        int stride, column_t *c) {
+    int dx = x - a->x, dz = z - a->z;
+    if (max(iabs(dx), iabs(dz)) > a->reach) return false;
+    const knot_t *b = p + stride;
+    int u = (x & 3) * 2, v = (z & 3) * 2;
+    int q = lerp8(lerp8(p[0].coast, p[1].coast, u), lerp8(b[0].coast, b[1].coast, u), v) >> 6;
+    c->water = 0;
+    if (a->shape == PLATEAU) {
+        // Reserve a solid shore around the entire noisy footprint of the lake.
+        int r = a->r / 4;
+        int d = sq(dx - a->r / 2) + sq(dz);
+        if (d <= sq(r + 3)) {
+            q = min(q, 160);
+            // Skew the basin and displace its banks independently of the coast.
+            int u = dx - a->r / 2;
+            d += (u * dz >> 1) + (int)(field(g_world.seed, x, z) & 63) / 3 - 10;
+            if (d < sq(r)) c->water = 1 + (d < sq(r - 1)) + (d < sq(r - 3));
+        }
+    }
+    if (q >= 256) return false;
+    // Share each height knot between two samples. Each row and column is
+    // monotone between knots, so even a local extremum has a level neighbour.
+    static const uint8_t weight[] = {0, 3, 5, 8};
+    u = weight[x & 3]; v = weight[z & 3];
+    int h = lerp8(lerp8(p[0].height, p[1].height, u), lerp8(b[0].height, b[1].height, u), v);
+    c->edge = max(0, q);
     c->biome = a->biome;
     c->base = a->top;
-    c->water = 0;
-    switch (a->shape) {
-    case MESA:
-        // Cliff faces break into benches. Leave a low saddle at the landing.
-        if (q < 200) rise = 4 + (hill >> 5);
-        if (nearest && q < 152 + (hill >> 1))
-            rise += 8 + 4 * (nearest & 3) + (q < 76 ? 6 : 0);
-        break;
-    case SPIRES:
-        if (nearest && q < 160) {
-            int tip = 160 - q + (hill >> 2) - 8;
-            rise += (tip * tip * (24 + (nearest & 3) * 6)) >> 15;
-        }
-        break;
-    case PLATEAU:
-        if (q < 190) rise = 4 + (hill >> 4);
-        if (q < 166 && dx > 2) {
-            int d = sq(u - a->r / 2) + sq(v);
-            int r = a->r / 4;
-            if (d < sq(r)) {
-                rise = 3;
-                c->water = 1 + (d < sq(r - 1)) + (d < sq(r - 3));
-            }
-        }
-        break;
-    case CRESCENT:
-        rise += (q < 104 && hill > 34) ? 3 : 0;
-        break;
-    }
-    // Flat safe landings with a gradual transition to the surrounding hills.
-    int distance = max(iabs(dx), iabs(dz));
-    if (distance <= 5 && !c->water) {
-        int slope = max(0, distance - 1);
-        rise = min(ISLAND_LANDING_RISE + slope, max(ISLAND_LANDING_RISE - slope, rise));
-    }
-    c->top = a->top + rise;
+    c->top = a->top + (c->water ? 4 : (h + 256) >> 9);
     return true;
 }
 
-static bool island_column(int i, int x, int z, column_t *c) {
+static bool surface_at(const island_t *a, int x, int z, column_t *c) {
+    int u = x & ~3, v = z & ~3;
+    knot_t p[] = {knot(a,u,v), knot(a,u+4,v), knot(a,u,v+4), knot(a,u+4,v+4)};
+    return interpolate(a, x, z, p, 2, c);
+}
+
+static void finish_column(int i, int x, int z, column_t *c) {
     const island_t *a = &g_world.islands[i];
-    if (!surface_at(a, x, z, c)) return false;
     uint32_t seed = g_world.seed;
     c->surface = OVERWORLD;
     if (g_world.phase[i] == 1) {
         int region = vnoise(seed + SALT_NETHER, x, z, 3);
         c->surface = region < 72 ? SOUL : region < 156 ? CRIMSON : WARPED;
     }
-    int dx = x - a->x - a->peak_x, dz = z - a->z - a->peak_z;
-    int d2 = sq(dx) + sq(dz);
     int depth = 2 + (((256 - c->edge) * a->depth) >> 8)
                   + (hash2(seed + SALT_JAG, x, z) & 3);
-    c->grotto = 255;
-    if (a->spire && d2 <= 49) {
-        depth = max(depth, 10 + ((49 - d2) * a->spire >> 6));
-        // An offset skylight opens into the chamber. Keep its floor as the
-        // column top in both phases, even when the Nether fills the chamber.
-        if (sq(dx - GROTTO_SHAFT_X) + sq(dz) <= 4) c->top = a->top - 8;
-        if (c->surface == OVERWORLD) c->grotto = d2;
+    int dx = x - a->x - a->peak_x, dz = z - a->z - a->peak_z;
+    c->cave = 0;
+    if (c->surface == OVERWORLD && !c->water && iabs(dx) <= 12 && iabs(dz) <= 10) {
+        // Two intersecting ellipsoids with a bent axis and a slowly varying
+        // floor. Pack their union into one vertical interval per column.
+        uint32_t f = field(seed + SALT_DRIP, x, z);
+        int u = dx + warp(f), v = dz + warp(f >> 10);
+        if (a->biome & 1) { int t = u; u = v; v = t; }
+        int d = min(sq(u) + 2*sq(v), sq(u - 5) + 3*sq(v + 2) + 12);
+        int radius = (d < 48) + (d < 37) + (d < 23) + (d < 9);
+        int offset = f >> 24;
+        if (d < 58) {
+            depth = max(depth, 12 + radius);
+            int geode = ((seed ^ a->biome) & 3) == 0 && c->edge < 130;
+            c->cave = radius | (offset << 3) | (geode << 5);
+        }
     }
     if (c->surface != OVERWORLD && vnoise(seed + SALT_DRIP, x, z, 2) > 190)
         depth += 3;
     c->bot = a->top - depth;
-    if (iabs(x - a->x) <= 1 && iabs(z - a->z) <= 1) c->edge = 255; // no decor
-    return true;
+    if (iabs(x - a->x) <= 1 && iabs(z - a->z) <= 1) c->edge = 255;
 }
 
 // ---------------- island layout ----------------
@@ -185,7 +204,7 @@ static void add_lobe(island_t *a, int dx, int dz, int r) {
     l->dz = dz;
     l->radius = r;
     l->inv_r2 = ((1 << 19) + r*r - 1) / (r*r);
-    a->reach = max(a->reach, max(iabs(dx), iabs(dz)) + r + 2 * octaves(a));
+    a->reach = max(a->reach, max(iabs(dx), iabs(dz)) + r + 6);
 }
 
 static const int8_t dir[16][2] = {
@@ -217,12 +236,17 @@ static void shape(island_t *a, int size, uint32_t *rng, bool fallback) {
     int r = size;
     if (a->shape == RIDGE || a->shape == CRESCENT) r = max(ISLAND_R_MIN, size / 2);
     if (fallback) r = 20;
+    if (a->biome == BIOME_WORLD_TREE && !fallback) r = 18;
     a->r = r;
     a->reach = a->lobe_count = 0;
     add_lobe(a, 0, 0, r);
     if (fallback) {
         add_lobe(a, -13, 0, 15);
         add_lobe(a, 13, 0, 15);
+        a->reach = 32;
+    } else if (a->biome == BIOME_WORLD_TREE) {
+        satellite(a, seed, 9, 8, 13);
+        satellite(a, seed, 8, -11, 14);
     } else if (a->shape == RIDGE) {
         // Walk both ways along a bending spine, tapering at the ends.
         int bend = (int)(next_random(rng) % 3) - 1;
@@ -256,9 +280,7 @@ static void shape(island_t *a, int size, uint32_t *rng, bool fallback) {
         }
     }
     a->depth = 6 + r / 4;
-    // Put the pool on the east and the skylight on the west. On narrow
-    // spines use a full-sized satellite instead, away from the landing.
-    if (!fallback && (a->shape == RIDGE || a->shape == CRESCENT)) {
+    if (!fallback && a->biome != BIOME_WORLD_TREE && (a->shape == RIDGE || a->shape == CRESCENT)) {
         int other = a->shape == RIDGE ? 3 : 4;
         int west = a->lobes[1].dx < a->lobes[other].dx ? 1 : other;
         a->peak_x = a->lobes[west].dx;
@@ -267,8 +289,6 @@ static void shape(island_t *a, int size, uint32_t *rng, bool fallback) {
         a->peak_x = -r / 2;
         a->peak_z = 0;
     }
-    bool grotto = size >= 24 || next_random(rng) % 3 != 0;
-    a->spire = grotto ? 6 + next_random(rng) % 6 : 0;
 }
 
 // Walk inward from outside so a satellite beyond a notch still counts.
@@ -320,7 +340,7 @@ static void init_layout(uint32_t seed, bool fallback) {
     uint8_t biomes[ISLAND_COUNT];
     for (int i = 0; i < ISLAND_COUNT; ++i) biomes[i] = i;
     biomes[0] = BIOME_FOREST;
-    biomes[BIOME_FOREST] = BIOME_PLAINS;
+    biomes[BIOME_FOREST] = BIOME_SKY_MEADOW;
     for (int i = ISLAND_COUNT - 1; i > 1; --i) {
         int j = 1 + next_random(&rng) % i;
         uint8_t tmp = biomes[i]; biomes[i] = biomes[j]; biomes[j] = tmp;
@@ -329,15 +349,15 @@ static void init_layout(uint32_t seed, bool fallback) {
         island_t *a = &g_world.islands[i];
         a->biome = biomes[i];
         a->top = 128;
-        a->shape = next_random(&rng) % SHAPE_COUNT;
-        if (!i || a->biome == BIOME_SAVANNA) a->shape = RIDGE;
+        a->shape = next_random(&rng) & 1 ? RIDGE : CRESCENT;
+        if (!i || a->biome == BIOME_SKY_RUINS || a->biome == BIOME_WORLD_TREE) a->shape = RIDGE;
         if (a->biome == BIOME_ICE_SPIKES) a->shape = SPIRES;
-        if (a->biome == BIOME_BADLANDS) a->shape = MESA;
-        if (a->biome == BIOME_LUSH_CAVES) a->shape = PLATEAU;
-        if (a->biome == BIOME_MUSHROOM_FIELDS) a->shape = CRESCENT;
+        if (a->biome == BIOME_BADLANDS || a->biome == BIOME_EMBER_ISLE) a->shape = MESA;
+        if (a->biome == BIOME_LUSH_CAVES || a->biome == BIOME_SKY_MEADOW) a->shape = PLATEAU;
         int size = 16 + next_random(&rng) % 10;
-        if (next_random(&rng) % 6 == 0) size = ISLAND_R_MAX - next_random(&rng) % 7;
-        shape(a, i ? size : 30, &rng, fallback);
+        if (next_random(&rng) % 4 == 0) size = ISLAND_R_MAX - next_random(&rng) % 7;
+        if (a->shape == PLATEAU) size = max(size, 21);
+        shape(a, i ? size : 28, &rng, fallback);
         if (!i) continue;
         if (fallback) {
             // The fallback discs reach 14..32 blocks along either axis.
@@ -351,7 +371,7 @@ static void init_layout(uint32_t seed, bool fallback) {
                 // Reorient asymmetric islands if their long side faces away
                 // from all available corridors.
                 if ((tries & 31) == 31) shape(a, size, &rng, false);
-                if (++tries == 256) {
+                if (++tries == 512) {
                     init_layout(seed, true);
                     return;
                 }
@@ -377,25 +397,22 @@ static uint16_t terrain_block(int x, int y, int z, const column_t *c) {
             if (c->surface == WARPED) return B_WARPED_NYLIUM;
             return hash2(seed + SALT_DECOR, x, z) & 1 ? B_SOUL_SAND : B_SOUL_SOIL;
         }
+        if (c->surface == SOUL && k < 3) return B_SOUL_SOIL;
         uint32_t h = hash3(seed + SALT_ORE, x, y, z) % 1000;
         if (y == bot && h < 110) return B_GLOWSTONE;
         if (y - bot < 3) return h < 420 ? B_BASALT : B_BLACKSTONE;
         if (h < 38) return B_NETHER_QUARTZ_ORE;
         if (h < 53) return B_NETHER_GOLD_ORE;
-        if (c->surface == SOUL && k < 3) return B_SOUL_SOIL;
         return B_NETHERRACK;
     }
-    if (c->grotto != 255) {
-        int dy = y - (c->base - 5);
-        int d = c->grotto;
-        if (d <= 25 && iabs(dy) <= 2) {
-            if (dy == -2 && (d == 4 || d == 13)) return B_GLOW_LICHEN;
-            return B_AIR;
+    if (c->cave && k >= 4 && y > bot + 1) {
+        int radius = c->cave & 7;
+        int dy = iabs(y - (c->base - 7 + ((c->cave >> 3) & 3)));
+        if (dy < radius) return B_AIR;
+        if (c->cave & 32) {
+            if (dy == radius) return B_AMETHYST;
+            if (dy == radius + 1) return B_CALCITE;
         }
-        if (d <= 36 && iabs(dy) <= 3 && (d < 9 || ((x + y + z) & 3) == 0))
-            return B_AMETHYST;
-        // Amethyst at the lip is visible from the surface.
-        if (!k && d <= 36 && ((x ^ z) & 3) == 0) return B_AMETHYST;
     }
     if (c->water) return k < c->water ? B_WATER : k <= 3 ? B_CLAY : B_STONE;
     if (biome == BIOME_BADLANDS) {
@@ -406,28 +423,25 @@ static uint16_t terrain_block(int x, int y, int z, const column_t *c) {
         };
         return k ? strata[y % 12] : B_RED_SAND;
     }
-    if (biome == BIOME_DESERT) {
-        if (k <= 3) return B_SAND;
-        if (k <= 7) return B_SANDSTONE;
-    } else {
-        if (!k) {
-            switch (biome) {
-            case BIOME_SNOWY_PLAINS: return B_GRASS_SNOWY;
-            case BIOME_MUSHROOM_FIELDS: return B_MYCELIUM;
-            case BIOME_LUSH_CAVES: return B_MOSS_BLOCK;
-            case BIOME_ICE_SPIKES: return B_SNOW_BLOCK;
-            case BIOME_DARK_FOREST: return c->edge < 96 ? B_PODZOL : B_GRASS;
-            case BIOME_SAVANNA: return c->edge > 176 ? B_COARSE_DIRT : B_GRASS;
-            case BIOME_JUNGLE: return c->edge < 72 ? B_MOSS_BLOCK : B_GRASS;
-            default: return B_GRASS;
-            }
-        }
-        if (biome == BIOME_ICE_SPIKES && k <= 4) return B_PACKED_ICE;
-        if (k <= 3) return B_DIRT;
+    if (biome == BIOME_CLOUD_SEA && k < 5) return k ? B_WHITE_WOOL : B_SNOW_BLOCK;
+    if (biome == BIOME_EMBER_ISLE && k < 5) {
+        if (!k && c->edge > 112 && c->edge < 140) return B_MAGMA_BLOCK;
+        return c->edge < 96 ? B_BLACKSTONE : B_BASALT;
     }
-    // Underside tips: occasional amethyst crystals.
-    if (y == bot && top - bot > 10 && (hash3(seed + SALT_ORE, x, y, z) % 5) == 0)
-        return B_AMETHYST;
+    if (biome == BIOME_SKY_MEADOW && c->edge > 174 && c->edge != 255 && k < 4)
+        return k < 2 ? B_SAND : B_SANDSTONE;
+    if (!k) {
+        switch (biome) {
+        case BIOME_MUSHROOM_FIELDS: return B_MYCELIUM;
+        case BIOME_SKY_RUINS: case BIOME_LUSH_CAVES: return B_MOSS_BLOCK;
+        case BIOME_ICE_SPIKES: return B_SNOW_BLOCK;
+        case BIOME_WORLD_TREE: return c->edge < 96 ? B_PODZOL : B_GRASS;
+        default: return B_GRASS;
+        }
+    }
+    if (biome == BIOME_ICE_SPIKES && k <= 4) return B_PACKED_ICE;
+    if (biome == BIOME_SUNLIT_HIGHLANDS && k <= 5) return k == 4 ? B_QUARTZ_BLOCK : B_CALCITE;
+    if (k <= 3) return B_DIRT;
     uint32_t h = hash3(seed + SALT_ORE, x, y, z) % 1000;
     if (h < 14) return B_COAL_ORE;
     if (h < 23) return B_IRON_ORE;
@@ -439,19 +453,19 @@ static uint16_t terrain_block(int x, int y, int z, const column_t *c) {
     return B_STONE;
 }
 
-// dy = height above the surface block (1 = block directly on top)
-static uint16_t decor_block(int32_t x, int32_t z, int dy, const column_t *c) {
-    if (c->edge > 235 || c->top < c->base || c->water || c->grotto != 255) return B_AIR;
+// Single-block ground cover.
+static uint16_t decor_block(int32_t x, int32_t z, const column_t *c) {
+    if (c->edge > 235 || c->water) return B_AIR;
     uint32_t h = hash2(g_world.seed + SALT_DECOR, x, z);
     uint32_t r = h % 1000;
     if (c->surface != OVERWORLD) {
-        if (dy != 1 || r >= 155 || c->surface == SOUL) return B_AIR;
+        if (r >= 155 || c->surface == SOUL) return B_AIR;
         if (c->surface == CRIMSON) return r < 38 ? B_CRIMSON_FUNGUS : B_CRIMSON_ROOTS;
         return r < 38 ? B_WARPED_FUNGUS : B_WARPED_ROOTS;
     }
-    if (dy != 1 && c->biome != BIOME_DESERT) return B_AIR;
     switch (c->biome) {
-    case BIOME_PLAINS:
+    case BIOME_SKY_MEADOW:
+        if (c->edge > 174) return B_AIR;
         if (r < 130) return B_SHORT_GRASS;
         if (r < 160) return B_DANDELION;
         if (r < 180) return B_POPPY;
@@ -466,29 +480,21 @@ static uint16_t decor_block(int32_t x, int32_t z, int dy, const column_t *c) {
         if (r < 300) return B_PINK_PETALS;
         if (r < 360) return B_SHORT_GRASS;
         return B_AIR;
-    case BIOME_BIRCH_FOREST:
+    case BIOME_SUNLIT_HIGHLANDS:
         return r < 48 ? B_LILY_OF_THE_VALLEY : r < 196 ? B_SHORT_GRASS : B_AIR;
-    case BIOME_DARK_FOREST:
+    case BIOME_WORLD_TREE:
     case BIOME_MUSHROOM_FIELDS:
         return r < 65 ? B_RED_MUSHROOM : r < 134 ? B_BROWN_MUSHROOM : B_AIR;
     case BIOME_LUSH_CAVES:
         return r < 62 ? B_FLOWERING_AZALEA : r < 145 ? B_AZALEA : r < 330 ? B_FERN : B_AIR;
-    case BIOME_JUNGLE:
-        return r < 220 ? B_FERN : r < 330 ? B_SHORT_GRASS : B_AIR;
-    case BIOME_SAVANNA:
-        return r < 210 ? B_SHORT_GRASS : B_AIR;
+    case BIOME_SKY_RUINS:
+        return r < 140 ? B_FERN : B_AIR;
+    case BIOME_CRYSTAL_GROVE:
+        return r < 70 ? B_AZURE_BLUET : B_AIR;
     case BIOME_BADLANDS:
         return r < 58 ? B_DEAD_BUSH : B_AIR;
-    case BIOME_DESERT:
-        if (r < 16 && c->edge < 64) { // keep tall cacti off the facing edges
-            int height = 1 + (int)((h >> 12) % 3);
-            return dy <= height ? B_CACTUS : B_AIR;
-        }
-        if (r < 22 && dy == 1) return B_DEAD_BUSH;
-        return B_AIR;
     case BIOME_ICE_SPIKES:
-    case BIOME_SNOWY_PLAINS:
-        return dy == 1 ? B_SNOW_LAYER : B_AIR;
+        return B_SNOW_LAYER;
     }
     return B_AIR;
 }
@@ -500,17 +506,13 @@ static uint16_t tree_block(const tree_t *t, int dx, int dy, int dz, uint32_t lea
     case TREE_ICE: log = leaves = B_PACKED_ICE; break;
     case TREE_RED_CAP: log = B_MUSHROOM_STEM; leaves = B_RED_MUSHROOM_BLOCK; break;
     case TREE_BROWN_CAP: log = B_MUSHROOM_STEM; leaves = B_BROWN_MUSHROOM_BLOCK; break;
-    case TREE_DARK: log = B_DARK_OAK_LOG; leaves = B_DARK_OAK_LEAVES; break;
-    case TREE_JUNGLE: log = B_JUNGLE_LOG; leaves = B_JUNGLE_LEAVES; break;
-    case TREE_ACACIA: log = B_ACACIA_LOG; leaves = B_ACACIA_LEAVES; break;
     case TREE_CRIMSON: log = B_CRIMSON_STEM; leaves = B_NETHER_WART_BLOCK; break;
     case TREE_WARPED:  log = B_WARPED_STEM;  leaves = B_WARPED_WART_BLOCK; break;
     case TREE_BIRCH:  log = B_BIRCH_LOG;  leaves = B_BIRCH_LEAVES;  break;
-    case TREE_SPRUCE: log = B_SPRUCE_LOG; leaves = B_SPRUCE_LEAVES; break;
     case TREE_CHERRY: log = B_CHERRY_LOG; leaves = B_CHERRY_LEAVES; break;
     default:          log = B_OAK_LOG;    leaves = B_OAK_LEAVES;    break;
     }
-    if (dx == 0 && dz == 0 && dy >= 0 && dy < H) return log;
+    if (!dx && !dz && dy < H && t->type <= TREE_WARPED) return log;
     int ax = iabs(dx), az = iabs(dz);
     switch (t->type) {
     case TREE_ICE:
@@ -523,19 +525,42 @@ static uint16_t tree_block(const tree_t *t, int dx, int dy, int dz, uint32_t lea
     case TREE_BROWN_CAP:
         if (dy == H && ax + az <= 5) return leaves;
         break;
-    case TREE_ACACIA:
-        if (dy == H - 2 && dx == 1 && !dz) return log;
-        if (dy == H - 1 && dx >= 1 && dx <= 2 && !dz) return log;
-        if (dy == H && ax + az <= 4) return leaves;
-        if (dy == H + 1 && ax + az <= 2) return leaves;
+    case TREE_ANCIENT: {
+        // Flared roots, a tapering bole and four rising limbs under a broad crown.
+        int r2 = sq(dx) + sq(dz);
+        int r = max(ax, az), side = min(ax, az);
+        if (r2 <= (dy < 5 ? 10 : dy < 14 ? 6 : 3) && dy < H) return B_DARK_OAK_LOG;
+        if (side <= 1 && r < 12 && iabs(dy - 10 - r) <= 1) return B_DARK_OAK_LOG;
+        if (dy < 6 && r + side*2 + dy < 9) return B_DARK_OAK_LOG;
+        int crown = H - (r2 >> 6);
+        if (r2 < 425 + (int)(leafhash & 31) && dy >= crown - 4 && dy <= crown + 1)
+            return B_OAK_LEAVES;
         break;
-    case TREE_DARK:
-    case TREE_JUNGLE:
-        if (dy < H && (unsigned)dx <= 1 && (unsigned)dz <= 1) return log;
-        if (dy >= H - 3 && dy <= H + 1 && ax + az <= (dy == H + 1 ? 2 : 5) &&
-            (dy != H - 3 || (leafhash & 3))) return leaves;
-        if (t->type == TREE_JUNGLE && dz == 2 && (dx == 0 || dx == 1) && dy >= 2 && dy < H)
-            return B_VINE;
+    }
+    case TREE_ARCH:
+        if (dz || ax > 3) break;
+        if (ax == 3 || (ax == 2 && dy >= H - 1) || (dy == H && dx <= 0)) {
+            if (dy > H || (dx == 3 && dy >= H - 1)) break;
+            return leafhash % 5 == 0 ? B_CRACKED_STONE_BRICKS :
+                   leafhash & 1 ? B_MOSSY_STONE_BRICKS : B_STONE_BRICKS;
+        }
+        break;
+    case TREE_PILLAR:
+        if (!dx && !dz && dy < H) return leafhash & 1 ? B_MOSSY_STONE_BRICKS : B_STONE_BRICKS;
+        break;
+    case TREE_CLOUD:
+        if (dy <= 2 && sq(ax) + sq(az) + 3*sq(dy) <= H + 2) return B_WHITE_WOOL;
+        break;
+    case TREE_PALM:
+        if (!dx && !dz && dy < H) return B_JUNGLE_LOG;
+        if ((!ax || !az || ax == az) && dy == H - (max(ax, az) == 3) &&
+            (ax != az || ax < 3)) return B_JUNGLE_LEAVES;
+        break;
+    case TREE_CRYSTAL:
+        if (!dx && !dz && dy < H) return B_AMETHYST;
+        if (dy == H && !ax && !az) return B_SEA_LANTERN;
+        if (dy >= H - 2 && sq(ax) + sq(az) + 2*sq(dy - H + 1) <= 10)
+            return B_PURPLE_STAINED_GLASS;
         break;
     case TREE_CRIMSON:
     case TREE_WARPED:
@@ -556,15 +581,6 @@ static uint16_t tree_block(const tree_t *t, int dx, int dy, int dz, uint32_t lea
             }
         } else if (dy == H) {
             if (ax + az <= 1) return leaves;
-        }
-        break;
-    case TREE_SPRUCE:
-        if (dy == H + 1) return (ax == 0 && az == 0) ? leaves : B_AIR;
-        if (dy == H) return (ax + az <= 1) ? leaves : B_AIR;
-        if (dy >= 2 && dy < H) {
-            int rad = ((H - dy) & 1) ? 1 : 2;
-            if (dy == 2) rad = 2;
-            if (ax <= rad && az <= rad && ax + az <= rad + (rad > 1 ? 1 : 0)) return leaves;
         }
         break;
     case TREE_CHERRY:
@@ -598,14 +614,15 @@ static void candidates(candidates_t *near, int x, int z, int width, uint8_t *bio
         }
         int r = a->reach + 3;
         if (dx < -r || dx >= width + r || dz < -r || dz >= width + r) continue;
-        // Long arcs have mostly empty bounding boxes. Reject chunks whose
-        // rectangle misses even the maximum displacement of every disc.
+        // A wet knot can lie at most 1.18 radii from its nearest
+        // warped centre. Add the warp and distance to a corner:
+        // 0.18*32 + sqrt(32) + sqrt(18) < 16 extra blocks.
         if (width == 16) {
             int j = 0;
             for (; j < a->lobe_count; ++j) {
                 const lobe_t *l = &a->lobes[j];
                 int u = dx + l->dx, v = dz + l->dz;
-                if (sq(max(0, max(-u, u-15))) + sq(max(0, max(-v, v-15))) <= sq(l->radius + 3 * octaves(a)))
+                if (sq(max(0, max(-u, u-15))) + sq(max(0, max(-v, v-15))) <= sq(l->radius + 16))
                     break;
             }
             if (j == a->lobe_count) continue;
@@ -617,30 +634,49 @@ static void candidates(candidates_t *near, int x, int z, int width, uint8_t *bio
 static const island_t *column_at(const candidates_t *near, int x, int z, column_t *c) {
     for (int j = 0; j < near->count; ++j) {
         int i = near->ids[j];
-        if (island_column(i, x, z, c)) return &g_world.islands[i];
+        const island_t *a = &g_world.islands[i];
+        if (max(iabs(x-a->x), iabs(z-a->z)) > a->reach) continue;
+        if (surface_at(a, x, z, c)) {
+            finish_column(i, x, z, c);
+            return a;
+        }
     }
     return NULL;
 }
 
-// Keep the entire crown plus one block inside the guaranteed footprint.
-// Thus no tree (including huge fungi) can intrude into a facing-edge gap.
-static bool crown_fits(const island_t *a, int x, int z, int type) {
-    int margin = type == TREE_CHERRY || (type >= TREE_DARK && type <= TREE_ICE) ? 5 : 4;
-    if (a->spire && sq(x - a->x - a->peak_x - GROTTO_SHAFT_X) + sq(z - a->z - a->peak_z) <= 49)
-        return false;
+// Prefer sheltered tree sites. Clip all crowns to terrain during painting.
+static bool crown_fits(const island_t *a, int x, int z) {
     for (int j = 0; j < a->lobe_count; ++j) {
         const lobe_t *l = &a->lobes[j];
-        int r = l->radius - 3 * octaves(a) - margin;
+        int r = l->radius - 8;
         if (r >= 0 && sq(x - a->x - l->dx) + sq(z - a->z - l->dz) <= sq(r)) return true;
     }
     return false;
 }
 
+static int crown_radius(int type) {
+    return type == TREE_ANCIENT ? 21 : type <= TREE_BIRCH ? 2 : 3;
+}
+
 // At most four 8-block cells per axis for a chunk with a 3-block halo,
 // or two per axis for a point. Preserve cell order for overlapping crowns.
-_Static_assert(CG_MAX_TREES >= 16, "tree list too small");
+_Static_assert(CG_MAX_TREES >= 17, "tree list too small");
 static int trees_at(const candidates_t *near, int x, int z, int width, tree_t *trees) {
     int n = 0;
+    // One landmark per special island. Both bounding boxes are inside the
+    // island's reach, hence at most one additional feature per point.
+    for (int j = 0; j < near->count; ++j) {
+        int i = near->ids[j];
+        const island_t *a = &g_world.islands[i];
+        if (g_world.phase[i] || (a->biome != BIOME_WORLD_TREE && a->biome != BIOME_SKY_RUINS)) continue;
+        bool giant = a->biome == BIOME_WORLD_TREE;
+        int tx = a->x + (giant ? 6 : 0), tz = a->z + (giant ? 0 : 6);
+        int type = giant ? TREE_ANCIENT : TREE_ARCH;
+        int r = crown_radius(type);
+        if (tx < x-r || tx >= x+width+r || tz < z-r || tz >= z+width+r) continue;
+        *trees++ = (tree_t){tx-x, tz-z, a->top+1, type, giant ? 26 : 10};
+        ++n;
+    }
     for (int gz = (z - 3) >> 3; gz <= (z + width + 2) >> 3; ++gz) {
         for (int gx = (x - 3) >> 3; gx <= (x + width + 2) >> 3; ++gx) {
             uint32_t h = hash2(g_world.seed + SALT_TREE, gx, gz);
@@ -665,7 +701,7 @@ static int trees_at(const candidates_t *near, int x, int z, int width, tree_t *t
             if (!starter && (sq(tx) + sq(tz) < 25 || sq(tx - 5) + sq(tz) < 16)) continue;
             column_t c;
             const island_t *a = column_at(near, tx, tz, &c);
-            if (!a || c.water || c.top < c.base) continue;
+            if (!a || c.water) continue;
             if (!starter && max(iabs(tx - a->x), iabs(tz - a->z)) <= 4) continue;
             int chance, type, height;
             if (c.surface != OVERWORLD) {
@@ -675,26 +711,25 @@ static int trees_at(const candidates_t *near, int x, int z, int width, tree_t *t
                 height = 5;
             } else {
                 switch (c.biome) {
-                case BIOME_BIRCH_FOREST: chance = 88; type = TREE_BIRCH; height = 6; break;
-                case BIOME_DARK_FOREST: chance = 96; type = TREE_DARK; height = 8; break;
-                case BIOME_JUNGLE: chance = 91; type = TREE_JUNGLE; height = 12; break;
-                case BIOME_SAVANNA: chance = 39; type = TREE_ACACIA; height = 5; break;
+                case BIOME_SUNLIT_HIGHLANDS: chance = 88; type = TREE_OAK; height = 6; break;
+                case BIOME_CLOUD_SEA: chance = 54; type = TREE_CLOUD; height = 5; break;
+                case BIOME_CRYSTAL_GROVE: chance = 83; type = TREE_CRYSTAL; height = 6; break;
+                case BIOME_SKY_RUINS: chance = 23; type = TREE_PILLAR; height = 3; break;
                 case BIOME_MUSHROOM_FIELDS: chance = 80; height = 5;
                     type = (h & (1u << 28)) ? TREE_RED_CAP : TREE_BROWN_CAP;
                     break;
                 case BIOME_LUSH_CAVES: chance = 36; type = TREE_OAK; height = 4; break;
                 case BIOME_ICE_SPIKES: chance = 82; type = TREE_ICE; height = 7 + (h & 3); break;
-                case BIOME_PLAINS:       chance = 22; type = TREE_OAK; height = 4; break;
+                case BIOME_SKY_MEADOW:   chance = 54; type = TREE_PALM; height = 6; break;
                 case BIOME_FOREST:       chance = starter ? 100 : 85; height = 5;
                     type = !starter && (h & (1u << 28)) ? TREE_BIRCH : TREE_OAK;
                     break;
-                case BIOME_SNOWY_PLAINS: chance = 45; type = TREE_SPRUCE; height = 6; break;
                 case BIOME_CHERRY_GROVE: chance = 50; type = TREE_CHERRY; height = 4; break;
                 default: continue;
                 }
             }
             if (!anchor && (int)((h >> 16) % 100) >= chance) continue;
-            if (!starter && !crown_fits(a, tx, tz, type)) continue;
+            if (!starter && !crown_fits(a, tx, tz)) continue;
             *trees++ = (tree_t){tx - x, tz - z, c.top + 1, type, height + ((h >> 24) % 3)};
             ++n;
         }
@@ -704,7 +739,7 @@ static int trees_at(const candidates_t *near, int x, int z, int width, tree_t *t
 
 static uint16_t tree_at(const tree_t *t, int x, int y, int z, int dx, int dz) {
     int dy = y - t->y;
-    if (dy < 0 || dy > t->height + 1 || iabs(dx) > 3 || iabs(dz) > 3) return B_AIR;
+    if (dy < 0 || dy > t->height + 1 || max(iabs(dx), iabs(dz)) > crown_radius(t->type)) return B_AIR;
     return tree_block(t, dx, dy, dz, hash3(g_world.seed + SALT_LEAF, x, y, z));
 }
 
@@ -720,18 +755,26 @@ void chunkgen_prepare(chunkgen_t *g, int32_t cx, int32_t cz) {
     memset(g->top, 0xff, sizeof g->top);
     if (near.count) {
         int best = INT32_MAX;
-        for (int i = 0; i < 256; ++i) {
-            column_t c;
-            if (!column_at(&near, x0 + (i & 15), z0 + (i >> 4), &c)) continue;
-            // Prefer the terrain nearest the chunk centre over an unrelated
-            // island whose centre happens to be closer than a long arm.
-            int d = sq((i & 15) - 8) + sq((i >> 4) - 8);
-            if (d < best) { best = d; g->chunk_biome = c.biome; }
-            g->top[i] = c.top; g->bot[i] = c.bot; g->biome[i] = c.biome;
-            g->edge[i] = c.edge; g->surface[i] = c.surface;
-            g->grotto[i] = c.grotto; g->base[i] = c.base; g->water[i] = c.water;
-            g->min_y = min(g->min_y, c.bot);
-            g->max_y = max(g->max_y, c.top + 3);
+        for (int j = 0; j < near.count; ++j) {
+            int id = near.ids[j];
+            const island_t *a = &g_world.islands[id];
+            knot_t grid[25];
+            for (int z = 0; z < 5; ++z)
+                for (int x = 0; x < 5; ++x)
+                    grid[5*z+x] = knot(a, x0 + 4*x, z0 + 4*z);
+            for (int i = 0; i < 256; ++i) {
+                int x = i & 15, z = i >> 4;
+                column_t c;
+                if (!interpolate(a, x0+x, z0+z, grid + (z>>2)*5 + (x>>2), 5, &c)) continue;
+                finish_column(id, x0+x, z0+z, &c);
+                int d = sq(x - 8) + sq(z - 8);
+                if (d < best) { best = d; g->chunk_biome = c.biome; }
+                g->top[i] = c.top; g->bot[i] = c.bot; g->biome[i] = c.biome;
+                g->edge[i] = c.edge; g->surface[i] = c.surface;
+                g->cave[i] = c.cave; g->base[i] = c.base; g->water[i] = c.water;
+                g->min_y = min(g->min_y, c.bot);
+                g->max_y = max(g->max_y, c.top + 1);
+            }
         }
         g->tree_count = trees_at(&near, x0, z0, 16, g->trees);
         for (int i = 0; i < g->tree_count; ++i) {
@@ -763,12 +806,12 @@ void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out) {
         if (g->top[i] < 0) continue;
         int x = x0 + (i & 15), z = z0 + (i >> 4);
         column_t c = {g->top[i], g->bot[i], g->biome[i], g->edge[i], g->surface[i],
-                      g->grotto[i], g->base[i], g->water[i]};
+                      g->cave[i], g->base[i], g->water[i]};
         for (int y = max(y0, c.bot); y <= min(y0 + 15, c.top); ++y)
             out[(y - y0) * 256 + i] = terrain_block(x, y, z, &c);
-        int height = c.biome == BIOME_DESERT ? 3 : 1;
-        for (int y = max(y0, c.top + 1); y <= min(y0 + 15, c.top + height); ++y)
-            out[(y - y0) * 256 + i] = decor_block(x, z, y - c.top, &c);
+        int above = c.top + 1 - y0;
+        if ((unsigned)above < 16)
+            out[above * 256 + i] = decor_block(x, z, &c);
     }
     // Paint just the intersecting tree boxes, back to front. Earlier cells
     // take precedence over later ones, then decor. Terrain always wins.
@@ -776,10 +819,11 @@ void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out) {
         const tree_t *t = &g->trees[k];
         int lo = max(y0, t->y), hi = min(y0 + 15, t->y + t->height + 1);
         if (lo > hi) continue;
-        int r = t->type >= TREE_CHERRY && t->type <= TREE_ICE ? 3 : 2;
+        int r = crown_radius(t->type);
         for (int z = max(0, t->lz - r); z <= min(15, t->lz + r); ++z) {
             for (int x = max(0, t->lx - r); x <= min(15, t->lx + r); ++x) {
                 int i = z * 16 + x;
+                if (g->top[i] < 0) continue;
                 for (int y = max(lo, g->top[i] + 1); y <= hi; ++y) {
                     uint16_t b = tree_at(t, x0+x, y, z0+z, x-t->lx, z-t->lz);
                     if (b != B_AIR) out[(y - y0) * 256 + i] = b;
@@ -798,21 +842,21 @@ void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out) {
 
 // ---------------- single-block access & edits ----------------
 static uint16_t generated_block(int32_t x, int32_t y, int32_t z) {
-    // Allow for the deepest keel, highest spires and jungle canopy.
-    if (y < ISLAND_Y_MIN - 32 || y > ISLAND_Y_MAX + 64) return B_AIR;
+    // Allow for the deepest keel, highest spires and ice crowns.
+    if (y < ISLAND_Y_MIN - 22 || y > ISLAND_Y_MAX + 64) return B_AIR;
     candidates_t near;
     candidates(&near, x, z, 1, NULL);
     if (!near.count) return B_AIR;
     column_t c;
     if (!column_at(&near, x, z, &c)) return B_AIR; // crowns stay inside the footprint
     if (y <= c.top) return y < c.bot ? B_AIR : terrain_block(x, y, z, &c);
-    tree_t trees[4];
+    tree_t trees[5];
     int n = trees_at(&near, x, z, 1, trees);
     for (int k = 0; k < n; ++k) {
         uint16_t b = tree_at(&trees[k], x, y, z, -trees[k].lx, -trees[k].lz);
         if (b != B_AIR) return b;
     }
-    return y <= c.top + 3 ? decor_block(x, z, y - c.top, &c) : B_AIR;
+    return y == c.top + 1 ? decor_block(x, z, &c) : B_AIR;
 }
 
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z) {

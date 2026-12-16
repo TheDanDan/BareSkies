@@ -22,9 +22,21 @@ CLOUD_HEIGHT = 84          # vanilla clouds render *below* the islands: the "sea
 AMBIENT_LIGHT = 1.0        # blocks stay lit at night; only the sky darkens
 
 # Biomes we send, in registry order. Index == network biome id.
-BIOMES = ["plains", "forest", "desert", "snowy_plains", "cherry_grove",
-          "birch_forest", "dark_forest", "savanna", "badlands", "jungle",
+BIOMES = ["sky_meadow", "forest", "cloud_sea", "ember_isle", "cherry_grove",
+          "sunlit_highlands", "world_tree", "sky_ruins", "badlands", "crystal_grove",
           "mushroom_fields", "lush_caves", "ice_spikes"]
+
+# Network biome codec. Vanilla entries come from the client's known core pack.
+#                     grass     foliage   water     water fog sky       fog
+SKY_COLORS = {
+    "sky_meadow":      (0xcddd91, 0x62ba79, 0x32d9c8, 0x157c95, 0x75cffa, 0xffefce),
+    "cloud_sea":       (0xeaf8fc, 0xcddfff, 0x85cdfa, 0x456dc2, 0x7aafff, 0xf2f7ff),
+    "ember_isle":      (0xb85838, 0xec823d, 0xb35444, 0x612527, 0xe48261, 0xf9bb86),
+    "sunlit_highlands": (0x67b9df, 0xffce48, 0x408cec, 0x283c99, 0x7691f6, 0xffedba),
+    "world_tree":      (0x78aa50, 0x37a577, 0x3aaaa3, 0x185868, 0x73c8d8, 0xd1f0bd),
+    "sky_ruins":       (0x96ad75, 0x7a9764, 0x5e9eac, 0x325671, 0x9bbbd5, 0xd7ded3),
+    "crystal_grove":   (0xb7a3f0, 0xf4b9ff, 0x8165ef, 0x42209d, 0x9180f6, 0xf7ceff),
+}
 WOODS = ["oak", "birch", "spruce", "cherry", "dark_oak", "acacia", "jungle"]
 
 # Internal block palette: name -> (C enum name, blockstate selector or None for default)
@@ -54,7 +66,8 @@ BLOCKS = [
         mycelium mushroom_stem red_mushroom_block brown_mushroom_block red_mushroom
         brown_mushroom moss_block azalea flowering_azalea podzol red_sand terracotta
         white_terracotta orange_terracotta red_terracotta yellow_terracotta
-        lily_of_the_valley
+        lily_of_the_valley white_wool calcite quartz_block purple_stained_glass
+        sea_lantern stone_bricks mossy_stone_bricks cracked_stone_bricks magma_block
     """.split()],
     ("vine", "B_VINE", {"north": "true", "south": "false", "west": "false",
                          "east": "false", "up": "false"}),
@@ -166,6 +179,19 @@ def nbt_root(fields):
     return bytes([TAG_COMPOUND]) + nbt_compound_body(fields)
 
 
+def biome_entry(name):
+    if name not in SKY_COLORS:
+        return name, None
+    keys = ("grass_color", "foliage_color", "water_color", "water_fog_color",
+            "sky_color", "fog_color")
+    return "bareskies:" + name, nbt_root([
+        ("has_precipitation", TAG_BYTE, False),
+        ("temperature", TAG_FLOAT, 0.8),
+        ("downfall", TAG_FLOAT, 0.4),
+        ("effects", TAG_COMPOUND, [(k, TAG_INT, v) for k, v in zip(keys, SKY_COLORS[name])]),
+    ])
+
+
 def dimension_type_nbt(src):
     d = dict(src)
     d["min_y"] = WORLD_MIN_Y
@@ -219,7 +245,7 @@ def registry_packet(reg, entries):
     """entries: list of (name, nbt_bytes_or_None)"""
     p = mcstr("minecraft:" + reg) + varint(len(entries))
     for name, data in entries:
-        p += mcstr("minecraft:" + name)
+        p += mcstr(name if ":" in name else "minecraft:" + name)
         if data is None:
             p += b"\x00"
         else:
@@ -357,7 +383,9 @@ def main():
         reg_packets += registry_packet(reg, [(pick, None)])
     damage = list_registry(data_dir, "damage_type")
     reg_packets += registry_packet("damage_type", [(n, None) for n in damage])
-    reg_packets += registry_packet("worldgen/biome", [(n, None) for n in BIOMES])
+    # Keep the vanilla client's default for empty chunk sections registered
+    # even though none of the islands uses plains.
+    reg_packets += registry_packet("worldgen/biome", [biome_entry(n) for n in BIOMES + ["plains"]])
     ow = json.load(open(os.path.join(data_dir, "minecraft", "dimension_type", "overworld.json")))
     reg_packets += registry_packet("dimension_type", [("overworld", dimension_type_nbt(ow))])
 
@@ -411,11 +439,11 @@ def main():
         "#define MC_MAX_STATE_ID %d" % max_state,
         "#define MC_DIRECT_BPE %d   // bits per entry for direct block palettes" % max_state.bit_length(),
         "#define MC_ENTITY_PLAYER %d" % player_type,
-        "#define MC_BIOME_COUNT %d" % len(BIOMES),
+        "#define MC_BIOME_COUNT %d  // island biomes, excluding the empty sky default" % len(BIOMES),
         "",
         "// Network biome ids (registry order)",
     ]
-    for i, b in enumerate(BIOMES):
+    for i, b in enumerate(BIOMES + ["plains"]):
         hdr.append("#define BIOME_%s %d" % (b.upper(), i))
     hdr += ["", "// Block state ids (internal palette)"]
     for enum, name, sid in block_rows:
