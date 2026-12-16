@@ -1,26 +1,30 @@
 #pragma once
-// Save/load the world (seed + block edits). Pico: last 64 KB of flash. PC: world.bin.
+// World save: seed + edit store (edits.h). Pico: A/B slots in the last 64 KB of flash,
+// so an interrupted save always leaves the previous image intact. PC: world.bin (atomic rename).
 #include <stdint.h>
 #include <stdbool.h>
 
-// Image layout shared by both backends.
 typedef struct {
     uint32_t magic;      // 'BSKY'
     uint16_t version;
-    uint16_t count;      // number of block_change_t entries following
+    uint16_t dir_n;      // edit directory entries
+    uint16_t rec_n;      // edit records
+    uint16_t gen_ver;    // world generator version (old saves are dropped when it changes)
     uint32_t seed;
-    uint32_t crc;        // CRC-32 of the entries
+    uint32_t serial;     // increments every save; newest valid slot wins
+    uint32_t crc;        // CRC-32 of the payload (directory then records)
 } persist_hdr_t;
 
 #define PERSIST_MAGIC   0x594B5342u
-#define PERSIST_VERSION 1
+#define PERSIST_VERSION 2
 
-bool persist_load(void);          // fills g_changes if a valid image matching the seed exists
+bool persist_load(void);
 void persist_mark_dirty(void);
 void persist_poll(uint32_t now);  // saves after edits settle (debounced)
 bool persist_save(void);
 
-uint32_t persist_crc32(const void *data, uint32_t len);
-// Backend: write/read a complete image (header + entries).
-bool persist_backend_write(const persist_hdr_t *h, const void *entries, uint32_t len);
-bool persist_backend_read(persist_hdr_t *h, void *entries, uint32_t max_len);
+uint32_t persist_crc32(uint32_t crc, const void *data, uint32_t len);  // start with 0
+// Backend. Payload is two segments (directory, records).
+bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, const void *b, uint32_t nb);
+// Newest image whose header and CRC are valid; copies the payload. False if none.
+bool persist_backend_read(persist_hdr_t *h, void *a, uint32_t max_a, void *b, uint32_t max_b);

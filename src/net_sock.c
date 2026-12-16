@@ -148,23 +148,23 @@ void net_close(int c) {
     s_fd[c] = INVALID_SOCKET;
 }
 
-// ---- persistence backend (PC): world.bin in the working directory ----
+// ---- persistence backend (PC): world.bin, replaced atomically via rename ----
 #include "persist.h"
-bool persist_backend_write(const persist_hdr_t *h, const void *entries, uint32_t len) {
+bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, const void *b, uint32_t nb) {
     FILE *f = fopen("world.bin.tmp", "wb");
     if (!f) return false;
-    bool ok = fwrite(h, sizeof(*h), 1, f) == 1 && (len == 0 || fwrite(entries, len, 1, f) == 1);
+    bool ok = fwrite(h, sizeof(*h), 1, f) == 1 && (!na || fwrite(a, na, 1, f) == 1) && (!nb || fwrite(b, nb, 1, f) == 1);
     ok = (fclose(f) == 0) && ok;
     if (!ok) return false;
     remove("world.bin");
     return rename("world.bin.tmp", "world.bin") == 0;
 }
-bool persist_backend_read(persist_hdr_t *h, void *entries, uint32_t max_len) {
+bool persist_backend_read(persist_hdr_t *h, void *a, uint32_t max_a, void *b, uint32_t max_b) {
     FILE *f = fopen("world.bin", "rb");
     if (!f) return false;
-    bool ok = fread(h, sizeof(*h), 1, f) == 1;
-    uint32_t len = ok ? (uint32_t)h->count * 8u : 0;
-    if (ok && (len > max_len || (len && fread(entries, len, 1, f) != 1))) ok = false;
+    bool ok = fread(h, sizeof(*h), 1, f) == 1 && h->magic == PERSIST_MAGIC && h->version == PERSIST_VERSION;
+    uint32_t na = ok ? h->dir_n * 4u : 0, nb = ok ? h->rec_n * 4u : 0;
+    ok = ok && na <= max_a && nb <= max_b && (!na || fread(a, na, 1, f) == 1) && (!nb || fread(b, nb, 1, f) == 1);
     fclose(f);
-    return ok;
+    return ok && persist_crc32(persist_crc32(0, a, na), b, nb) == h->crc;
 }

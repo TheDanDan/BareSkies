@@ -35,7 +35,8 @@
 #define ISLAND_Y_MAX          150
 
 // --- Persistence ---
-#define MAX_BLOCK_CHANGES     2048    // player edits kept in RAM (6 bytes each)
+#define EDIT_MAX_RECORDS      4096    // player edits kept in RAM (4 bytes each, 16 KB)
+#define EDIT_MAX_CHUNKS       512     // distinct edited chunks (4 bytes each, 2 KB)
 
 // --- Tick rate ---
 #define TICKS_PER_SECOND      20

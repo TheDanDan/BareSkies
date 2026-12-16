@@ -1,10 +1,9 @@
 #include <string.h>
 #include "world.h"
 #include "gen_data.h"
+#include "edits.h"
 
 world_t        g_world;
-block_change_t g_changes[MAX_BLOCK_CHANGES];
-int            g_change_count;
 static bool    s_tmp_valid;   // single-block generation cache (see generated_block)
 
 enum { TREE_OAK, TREE_BIRCH, TREE_SPRUCE, TREE_CHERRY };
@@ -363,12 +362,11 @@ void chunkgen_prepare(chunkgen_t *g, int32_t cx, int32_t cz) {
         }
     }
 
-    for (int i = 0; i < g_change_count && g->edit_count < CG_MAX_EDITS; i++) {
-        const block_change_t *ch = &g_changes[i];
-        if ((ch->x >> 4) != cx || (ch->z >> 4) != cz) continue;
-        g->edits[g->edit_count++] = (uint16_t)i;
-        if (ch->y < g->min_y) g->min_y = ch->y;
-        if (ch->y > g->max_y) g->max_y = ch->y;
+    g->edit_count = (uint16_t)edits_chunk(cx, cz, &g->edits);
+    if (g->edit_count) {                 // records are sorted by y: first/last give the range
+        int lo = EDIT_REC_Y(g->edits[0]), hi = EDIT_REC_Y(g->edits[g->edit_count - 1]);
+        if (lo < g->min_y) g->min_y = (int16_t)lo;
+        if (hi > g->max_y) g->max_y = (int16_t)hi;
     }
 }
 
@@ -421,10 +419,11 @@ void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out) {
         }
     }
     for (int e = 0; e < g->edit_count; e++) {
-        const block_change_t *ch = &g_changes[g->edits[e]];
-        int32_t ly = ch->y - y0;
-        if (ly < 0 || ly > 15) continue;
-        out[(ly * 16 + (ch->z & 15)) * 16 + (ch->x & 15)] = ch->state;
+        uint32_t r = g->edits[e];
+        int ly = EDIT_REC_Y(r) - y0;
+        if (ly < 0) continue;
+        if (ly > 15) break;              // sorted by y
+        out[(ly * 16 + EDIT_REC_LZ(r)) * 16 + EDIT_REC_LX(r)] = EDIT_REC_STATE(r);
     }
 }
 
@@ -438,36 +437,19 @@ static uint16_t generated_block(int32_t x, int32_t y, int32_t z) {
     // Prepare once per chunk; edits aren't needed for generated state.
     if (!s_tmp_valid || g->cx != cx || g->cz != cz) {
         s_tmp_valid = true;
-        int saved = g_change_count;
-        g_change_count = 0;
-        chunkgen_prepare(g, cx, cz);
-        g_change_count = saved;
+        chunkgen_prepare(g, cx, cz);     // gen_block ignores edits
     }
     return gen_block(g, x & 15, y, z & 15);
 }
 
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z) {
-    for (int i = 0; i < g_change_count; i++) {
-        const block_change_t *ch = &g_changes[i];
-        if (ch->x == x && ch->y == y && ch->z == z) return ch->state;
-    }
-    return generated_block(x, y, z);
+    int e = edits_get(x, y, z);
+    return e >= 0 ? (uint16_t)e : generated_block(x, y, z);
 }
 
 bool world_set_block(int32_t x, int32_t y, int32_t z, uint16_t state) {
     if (y < WORLD_MIN_Y || y >= WORLD_MIN_Y + WORLD_HEIGHT) return false;
-    if (x < -32768 || x > 32767 || z < -32768 || z > 32767) return false;
-    bool same_as_gen = generated_block(x, y, z) == state;
-    for (int i = 0; i < g_change_count; i++) {
-        block_change_t *ch = &g_changes[i];
-        if (ch->x == x && ch->y == y && ch->z == z) {
-            if (same_as_gen) g_changes[i] = g_changes[--g_change_count];  // back to generated
-            else ch->state = state;
-            return true;
-        }
-    }
-    if (same_as_gen) return true;
-    if (g_change_count >= MAX_BLOCK_CHANGES) return false;
-    g_changes[g_change_count++] = (block_change_t){ (int16_t)x, (int16_t)y, (int16_t)z, state };
-    return true;
+    if (!edits_in_range(x, y, z)) return false;
+    if (generated_block(x, y, z) == state) { edits_remove(x, y, z); return true; }  // back to generated
+    return edits_put(x, y, z, state);
 }

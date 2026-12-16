@@ -12,6 +12,7 @@
 #include "chunk.h"
 #include "gen_data.h"
 #include "persist.h"
+#include "edits.h"
 
 // ---------------- packet ids (1.21.8) ----------------
 // clientbound
@@ -450,8 +451,10 @@ static void handle_command(int c, const char *cmd) {
             system_chat(c, buf);
         }
     } else if (!strncmp(cmd, "island ", 7)) {
-        int i = 0;
-        if (sscanf(cmd + 7, "%d", &i) == 1 && i >= 0 && i < g_world.island_count) {
+        // Tiny parser instead of sscanf: sscanf drags ~45 KB of libc into the firmware.
+        int i = 0, digits = 0;
+        for (const char *q = cmd + 7; *q >= '0' && *q <= '9' && digits < 4; q++, digits++) i = i * 10 + (*q - '0');
+        if (digits > 0 && i < g_world.island_count) {
             const island_t *is = &g_world.islands[i];
             teleport(c, is->x + 0.5, is->top + 12, is->z + 0.5, p->yaw, p->pitch);
         } else system_chat(c, "\u00a7cUsage: /island <number>");
@@ -467,7 +470,7 @@ static void handle_command(int c, const char *cmd) {
         uint32_t n = s->chunks ? s->chunks : 1;
         snprintf(buf, sizeof(buf), "\u00a77chunks %lu, avg %lu us (pass1 %lu us), avg %lu B, edits %d/%d",
                  (unsigned long)s->chunks, (unsigned long)(s->total_us / n), (unsigned long)(s->gen_us / n),
-                 (unsigned long)(s->bytes / n), g_change_count, MAX_BLOCK_CHANGES);
+                 (unsigned long)(s->bytes / n), edits_count(), EDIT_MAX_RECORDS);
         system_chat(c, buf);
         LOG("[perf] %s\n", buf + 3);
     } else {
