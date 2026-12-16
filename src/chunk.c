@@ -11,7 +11,7 @@
 #define PKT_CHUNK_DATA 0x27
 
 chunk_stats_t g_chunk_stats;
-int g_light_mode = 1;   // client renders unsent sky light as full-bright (verified with vanilla 1.21.8)
+int g_light_mode = 0;   // 1 (no light data) renders dark on a fresh join: the client does NOT default to full-bright
 static chunkgen_t s_gen;
 static uint16_t   s_sec[4096];
 static uint16_t   s_pal[256];
