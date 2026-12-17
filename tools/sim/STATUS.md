@@ -26,7 +26,8 @@ start, soup budget, no regen, counted-hit gate (12 t), parry forfeit on early sw
 edit lock, void return to farthest inner landing with pending hits, plus a cheese-test suite (scripted adversarial players).
 `src/` holds the shared inference code (`ai.c/h`) and `src/mob_tune.h`, the v2 tunables table transcribed from the docs
 (every mob, Wick attack, deck and rule number, TUNE-marked knobs). `src/sim.h` (v2) defines the world, players, mobs, Wick, rule switches (each design fix can be turned off to
-reproduce its exploit in the cheese suite) and the trainer-tunable knobs. v2 `sim.c/bots.c/train.c` are next; the v1
+reproduce its exploit in the cheese suite) and the trainer-tunable knobs. `src/arena.c` (v2) is ported and compiles: island patches, the spec deck (r16, lip with axis gaps, 2x2 pillars at
+(+-7,+-7) h6), 3D voxel ray, the single edit gate. v2 `sim.c/bots.c/train.c` are next; the v1
 files in `old/` show the physics, LOS, threading and ES code to port.
 
 ## Current best results vs targets
