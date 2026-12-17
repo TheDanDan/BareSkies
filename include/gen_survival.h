@@ -84,6 +84,14 @@
 #define LAST_SCAFFOLDING_STATE 19458
 #define FIRST_WATER_STATE 86
 #define LAST_WATER_STATE 101
+#define FIRST_CAVE_VINES_STATE 25829
+#define LAST_CAVE_VINES_STATE 25880
+#define FIRST_CAVE_VINES_PLANT_STATE 25881
+#define LAST_CAVE_VINES_PLANT_STATE 25882
+#define FIRST_WEEPING_VINES_STATE 19666
+#define LAST_WEEPING_VINES_STATE 19691
+#define FIRST_WEEPING_VINES_PLANT_STATE 19692
+#define LAST_WEEPING_VINES_PLANT_STATE 19692
 typedef struct { uint8_t limit, armor_slot; } item_info_t;
 typedef struct { uint16_t item; uint8_t kind, speed, tier; } tool_info_t;
 typedef struct { uint16_t last_state, drop; int16_t hardness20; uint8_t kind, tier; } mining_info_t;
