@@ -119,11 +119,39 @@
 #define B_WARPED_WART_BLOCK    19648  // minecraft:warped_wart_block
 #define B_AMETHYST             22091  // minecraft:amethyst_block
 #define B_BEDROCK                 85  // minecraft:bedrock
+#define B_TUFF                 22141  // minecraft:tuff
+#define B_DIORITE                  4  // minecraft:diorite
+#define B_GRANITE                  2  // minecraft:granite
+#define B_DEEPSLATE            25997  // minecraft:deepslate
+#define B_DRIPSTONE_BLOCK      25828  // minecraft:dripstone_block
+#define B_SMOOTH_BASALT        27649  // minecraft:smooth_basalt
+#define B_ROOTED_DIRT          25994  // minecraft:rooted_dirt
+#define B_PEARLESCENT_FROGLIGHT 27662  // minecraft:pearlescent_froglight
+#define B_OCHRE_FROGLIGHT      27656  // minecraft:ochre_froglight
+#define B_LODESTONE            20519  // minecraft:lodestone
+#define B_CHISELED_STONE_BRICKS  6783  // minecraft:chiseled_stone_bricks
+#define B_BLUE_ICE             13996  // minecraft:blue_ice
+#define B_SPONGE                 560  // minecraft:sponge
+#define B_LAPIS_ORE              563  // minecraft:lapis_ore
+#define B_SPORE_BLOSSOM        25883  // minecraft:spore_blossom
+#define B_WEEPING_VINES_PLANT  19692  // minecraft:weeping_vines_plant
+#define B_DRIP_TIP             25815  // minecraft:pointed_dripstone
+#define B_DRIP_BODY            25819  // minecraft:pointed_dripstone
+#define B_HANGING_ROOTS        25993  // minecraft:hanging_roots
+#define B_AMETHYST_CLUSTER     22104  // minecraft:amethyst_cluster
+#define B_FLOWERING_AZALEA_LEAVES   533  // minecraft:flowering_azalea_leaves
+#define B_AZALEA_LEAVES          505  // minecraft:azalea_leaves
+#define B_CAVE_VINES           25829  // minecraft:cave_vines
+#define B_CAVE_VINES_PLANT     25881  // minecraft:cave_vines_plant
+#define B_WEEPING_VINES        19666  // minecraft:weeping_vines
+#define B_CHAIN                 7019  // minecraft:chain
+#define B_OAK_LOG_X              136  // minecraft:oak_log
+#define B_OAK_LOG_Z              138  // minecraft:oak_log
 
 // Pre-framed configuration packets (length-prefixed, ready to send)
 extern const uint8_t GEN_KNOWN_PACKS[25];
 extern const uint8_t GEN_REGISTRIES[3538];
-extern const uint8_t GEN_TAGS[2348];
+extern const uint8_t GEN_TAGS[2356];
 
 // Sorted (item id, block state) pairs
 typedef struct { uint16_t item; uint16_t state; } item_block_t;

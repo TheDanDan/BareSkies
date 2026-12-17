@@ -41,7 +41,7 @@ int main(void) {
     // Count real non-air sections and bytes with the production packet writer.
     for (int batch = 0; batch < 2; ++batch) {
         int views = batch ? 100 : 1;
-        int occupied = 0, sections = 0, two = 0, raw = 0, wire = 0;
+        int occupied = 0, sections = 0, two = 0, raw = 0, wire = 0, wide = 0;
         for (int seed = 0; seed < views; ++seed) {
             world_init(batch ? (uint32_t)seed : WORLD_SEED);
             for (int z = -VIEW_RADIUS; z <= VIEW_RADIUS; ++z)
@@ -53,14 +53,17 @@ int main(void) {
                     if (!chunk_send(0, x, z, true)) return 1;
                     wire += g_chunk_stats.bytes;
                     int count = 0;
-                    for (int sy = 0; sy < WORLD_SECTIONS; ++sy) count += s_meta[sy].count != 0;
+                    for (int sy = 0; sy < WORLD_SECTIONS; ++sy) {
+                        count += s_meta[sy].count != 0;
+                        wide += s_meta[sy].count != 0 && s_meta[sy].pal_len > 16;
+                    }
                     occupied += count != 0;
                     two += count == 2;
                     sections += count;
                 }
         }
-        printf("%d views: %d occupied, %d two-section, %d sections, %d raw, %d wire bytes\n",
-               views, occupied, two, sections, raw, wire);
+        printf("%d views: %d occupied, %d two-section, %d sections (%d over 16 palette entries), "
+               "%d raw, %d wire bytes\n", views, occupied, two, sections, wide, raw, wire);
     }
     // Spawn is a forest ridge. Also measure views centred on the two
     // guaranteed tall islands, using the same seeds and generation loop.
@@ -71,8 +74,8 @@ int main(void) {
         for (int seed = 0; seed < 100; ++seed) {
             world_init(seed);
             int j = 0;
-            while (j < ISLAND_COUNT && g_world.islands[j].biome != tall[i]) ++j;
-            if (j == ISLAND_COUNT) return 1;
+            while (j < g_world.island_count && g_world.islands[j].biome != tall[i]) ++j;
+            if (j == g_world.island_count) j = 0; // not every world has every type
             int cx = g_world.islands[j].x >> 4, cz = g_world.islands[j].z >> 4;
             clock_t start = clock();
             for (int n = 0; n < 20; ++n) generate_view(cx, cz);

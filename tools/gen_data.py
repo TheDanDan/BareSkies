@@ -18,7 +18,7 @@ MC_VERSION = "1.21.8"
 # ---- World constants shared with C (keep in sync with config.h) ----
 WORLD_MIN_Y = 0
 WORLD_HEIGHT = 256
-CLOUD_HEIGHT = 84          # vanilla clouds render *below* the islands: the "sea of clouds"
+CLOUD_HEIGHT = 16          # vanilla clouds render far *below* the deepest keels: the "sea of clouds"
 AMBIENT_LIGHT = 1.0        # blocks stay lit at night; only the sky darkens
 
 # Biomes we send, in registry order. Index == network biome id.
@@ -109,6 +109,27 @@ BLOCKS = [
     ("warped_wart_block", "B_WARPED_WART_BLOCK", None),
     ("amethyst_block", "B_AMETHYST", None),
     ("bedrock", "B_BEDROCK", None),
+    # Generator v5: strata, undersides and signature resources.
+    *[(name, "B_" + name.upper(), None) for name in """
+        tuff diorite granite deepslate dripstone_block smooth_basalt rooted_dirt
+        pearlescent_froglight ochre_froglight lodestone chiseled_stone_bricks blue_ice
+        sponge lapis_ore spore_blossom weeping_vines_plant
+    """.split()],
+    ("pointed_dripstone", "B_DRIP_TIP", {"thickness": "tip", "vertical_direction": "down",
+                                         "waterlogged": "false"}),
+    ("pointed_dripstone", "B_DRIP_BODY", {"thickness": "frustum", "vertical_direction": "down",
+                                          "waterlogged": "false"}),
+    ("hanging_roots", "B_HANGING_ROOTS", {"waterlogged": "false"}),
+    ("amethyst_cluster", "B_AMETHYST_CLUSTER", {"facing": "down", "waterlogged": "false"}),
+    ("flowering_azalea_leaves", "B_FLOWERING_AZALEA_LEAVES",
+     {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    ("azalea_leaves", "B_AZALEA_LEAVES", {"distance": "1", "persistent": "true", "waterlogged": "false"}),
+    ("cave_vines", "B_CAVE_VINES", {"age": "0", "berries": "true"}),
+    ("cave_vines_plant", "B_CAVE_VINES_PLANT", {"berries": "true"}),
+    ("weeping_vines", "B_WEEPING_VINES", {"age": "0"}),
+    ("chain", "B_CHAIN", {"axis": "y", "waterlogged": "false"}),
+    ("oak_log", "B_OAK_LOG_X", {"axis": "x"}),
+    ("oak_log", "B_OAK_LOG_Z", {"axis": "z"}),
 ]
 
 # Mob variant registries: the client only needs one valid entry each.
@@ -292,7 +313,8 @@ def survival_data(gen, regs, blocks, damage, tags):
     assert last - first + 1 == sum(b["maxStateId"] - b["minStateId"] + 1 for b in leaves)
     header += [f"#define FIRST_LEAF_STATE {first}", f"#define LAST_LEAF_STATE {last}",
                "#define B_CRAFTING_TABLE %d" % next(b["defaultState"] for b in rows if b["name"] == "crafting_table")]
-    for name in ("ladder", "vine", "scaffolding", "water"):
+    for name in ("ladder", "vine", "scaffolding", "water", "cave_vines", "cave_vines_plant",
+                 "weeping_vines", "weeping_vines_plant"):
         block = next(b for b in rows if b["name"] == name)
         header += [f"#define FIRST_{name.upper()}_STATE {block['minStateId']}",
                    f"#define LAST_{name.upper()}_STATE {block['maxStateId']}"]
@@ -405,7 +427,8 @@ def main():
             "leaves": tagset([w + "_leaves" for w in WOODS]),
             "logs": tagset([w + "_log" for w in WOODS]),
             "dirt": tagset(["grass_block", "dirt", "coarse_dirt", "mycelium", "moss_block", "podzol"]),
-            "climbable": tagset(["ladder", "vine"]),
+            "climbable": tagset(["ladder", "vine", "cave_vines", "cave_vines_plant",
+                                 "weeping_vines", "weeping_vines_plant"]),
         },
     }
     survival_data(gen, regs, blocks, damage, tags)
