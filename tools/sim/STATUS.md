@@ -24,7 +24,8 @@ Deckhand / Caulker / Bolter / Stoker, Wick with openings (2 counted hits per pla
 shuffle bag + 5x8 scorer + `rng & 31`, phases at 60% / 20%, anti-hug / anti-perch overrides, fixed roster, reset to phase
 start, soup budget, no regen, counted-hit gate (12 t), parry forfeit on early swing, Hook with arena anchor limits,
 edit lock, void return to farthest inner landing with pending hits, plus a cheese-test suite (scripted adversarial players).
-`src/` currently holds only the shared inference code; v2 `sim.c/bots.c/train.c` are being written.
+`src/` holds the shared inference code (`ai.c/h`) and `src/mob_tune.h`, the v2 tunables table transcribed from the docs
+(every mob, Wick attack, deck and rule number, TUNE-marked knobs). v2 `sim.c/bots.c/train.c` are being written next.
 
 ## Current best results vs targets
 Only v1 results exist (original brief design, superseded). None of the hardness targets were met under v1 design numbers.
