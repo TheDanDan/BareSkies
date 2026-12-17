@@ -1,0 +1,22 @@
+gen    0 fit 0.041 | group kills int 0.01 exp 0.00 | single int-win 1.00 | hof 0 | 1s
+gen   10 fit 0.098 | group kills int 0.00 exp 0.00 | single int-win 1.00 | hof 0 | 2s
+gen   20 fit 0.105 | group kills int 0.02 exp 0.01 | single int-win 1.00 | hof 0 | 3s
+  [coevo] learned player survive 0.99, hof 1
+gen   30 fit 0.076 | group kills int 0.02 exp 0.00 | single int-win 1.00 | hof 1 | 5s
+gen   40 fit 0.085 | group kills int 0.01 exp 0.00 | single int-win 1.00 | hof 1 | 6s
+  [coevo] learned player survive 1.00, hof 2
+gen   50 fit 0.102 | group kills int 0.03 exp 0.00 | single int-win 1.00 | hof 2 | 8s
+gen   60 fit 0.143 | group kills int 0.03 exp 0.00 | single int-win 1.00 | hof 2 | 9s
+gen   70 fit 0.054 | group kills int 0.00 exp 0.00 | single int-win 1.00 | hof 2 | 10s
+  [coevo] learned player survive 1.00, hof 3
+gen   80 fit 0.097 | group kills int 0.01 exp 0.00 | single int-win 1.00 | hof 3 | 12s
+gen   90 fit 0.087 | group kills int 0.00 exp 0.00 | single int-win 1.00 | hof 3 | 13s
+  [coevo] learned player survive 1.00, hof 4
+gen  100 fit 0.058 | group kills int 0.00 exp 0.00 | single int-win 1.00 | hof 4 | 15s
+gen  110 fit 0.089 | group kills int 0.00 exp 0.00 | single int-win 1.00 | hof 4 | 16s
+gen  120 fit 0.113 | group kills int 0.00 exp 0.00 | single int-win 1.00 | hof 4 | 17s
+  [coevo] learned player survive 1.00, hof 5
+gen  130 fit 0.095 | group kills int 0.02 exp 0.00 | single int-win 1.00 | hof 5 | 18s
+gen  140 fit 0.048 | group kills int 0.01 exp 0.00 | single int-win 1.00 | hof 5 | 19s
+  [coevo] learned player survive 1.00, hof 6
+gen  149 fit 0.103 | group kills int 0.01 exp 0.00 | single int-win 1.00 | hof 6 | 21s
