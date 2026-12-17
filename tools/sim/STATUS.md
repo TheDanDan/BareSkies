@@ -30,6 +30,11 @@ reproduce its exploit in the cheese suite) and the trainer-tunable knobs. `src/a
 (+-7,+-7) h6), 3D voxel ray, the single edit gate. v2 `sim.c/bots.c/train.c` are next; the v1
 files in `old/` show the physics, LOS, threading and ES code to port.
 
+## v2 progress (resumed session)
+- v2 sim loop (`src/sim.c`), bots (`src/bots.c`), trainer/evaluator/cheese suite (`src/train.c`) written and building with
+  `./build.sh`. Doc-default Wick (720 HP, opening 36, idle 30/20, 8 soups), doc weights, solo: novice 15%, intermediate 79%,
+  expert 99% in ~2.2 min. Too easy; co-op easier than solo. Next: train weights, tune knobs.
+
 ## Current best results vs targets
 Only v1 results exist (original brief design, superseded). None of the hardness targets were met under v1 design numbers.
 No v2 numbers yet.
