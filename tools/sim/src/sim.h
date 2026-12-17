@@ -62,12 +62,15 @@ typedef struct {
     int stoker_puff;      // Stoker punishes hugging
     int deckhand_gaff;    // Deckhand pulls elevated players
     int mob_disengage;    // stall -> home -> despawn
+    int pressure_nostag;  // a Caulker lunge forced by prolonged staring can't be staggered (look away to get a stagger)
 } Rules;
 
 // ---------- design knobs the trainer may tune ----------
 typedef struct {
     int wk_hp_base, wk_hp_per, wk_idle_p1, wk_idle_p2, wk_opening;
     int soup_credits;     // per attempt
+    int idle_group_pct;
+    int group_extra;      // 1 = in groups Gale/Updraft also mark (n/2) more roster members   // IDLE shrinks with roster size: idle * 100 / (100 + (n-1) * pct)
     int weapon;           // player damage per counted hit (iron 6, Blade 9)
     int fight_ticks_mobs, fight_ticks_wick;
     int max_attempts, reclimb_ticks;   // attempts with phase checkpoints; time to climb back
@@ -108,7 +111,7 @@ typedef struct {
     int immune_until, stall, best_d10, last_attack;
     float home_x, home_z;
     int action, decide_at, prev_act;
-    int hitmask, atk_slot, dormant_next;
+    int hitmask, atk_slot, dormant_next, unstag;
     int charge_left; float travelled;
     int watched, watched_for, grace_until;
     uint8_t prox[80]; int prox_n;  // Stoker: per-tick proximity of its target
@@ -187,6 +190,8 @@ typedef struct {
     int hitmask;
     int override_act, override_tgt, last_hug_override;
     int dmg_ring[100];
+    int roster_n;
+    int nl; float lx[3], lz[3], ldx[3], ldz[3];   // group rule: extra Gale lanes / Updraft rings
     int lifted_any, res_len, lift_open, stuck, forced, last_was_override;
     float sx, sz, sy;
     // stats

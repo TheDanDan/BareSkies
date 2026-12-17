@@ -154,7 +154,7 @@ static void job_mobs(Job *j, uint64_t seed, int skill, Policy *mp, int nk, const
 // ---------------- stats ----------------
 typedef struct {
     int n; float win, mins, hp, timeout, edge_share, falls, staggers, parries, bell, upd, parry_stuns;
-    float killed_mobs, despawned, first_win, att_win, att_mins;
+    float killed_mobs, despawned, first_win, att_win, att_mins, dmg;
     int uses[A_NATK]; float dmg_by[NSRC];
 } Stats;
 
@@ -176,8 +176,9 @@ static void stats_of(Job *jobs, int n, Stats *s) {
         s->bell += j->bell; s->upd += j->upd; s->parry_stuns += j->parry_stuns;
         s->killed_mobs += r->mobs_killed; s->despawned += r->mobs_despawned;
         for (int a = 0; a < A_NATK; a++) s->uses[a] += r->uses[a];
-        for (int k = 0; k < NSRC; k++) s->dmg_by[k] += j->dmg_by[k];
+        for (int k = 0; k < NSRC; k++) { s->dmg_by[k] += j->dmg_by[k]; s->dmg += j->dmg_by[k] / j->np; }
     }
+    s->dmg /= n;
     s->mins = nw ? s->mins / nw : 0; s->hp = nw ? s->hp / nw : 0;
     s->att_mins = naw ? s->att_mins / naw : 0; s->att_win /= n;
     s->win /= n; s->timeout /= n; s->falls /= n; s->staggers /= n; s->parries /= n;
@@ -421,10 +422,10 @@ static void report_mobs(Policy *mp, int n) {
 // ---------------- knob tuning ----------------
 // Search the allowed knobs (HP base/per, opening, IDLE, soup) for the hardest setting inside the targets.
 static void tune(const Policy *wp) {
-    int hp_set[] = {600, 720, 860, 1000, 1150};
-    int open_set[] = {24, 30, 36};
-    int idle_set[] = {20, 30};
-    int soup_set[] = {8, 6, 4};
+    int hp_set[] = {1100, 1200, 1300, 1400, 1500};
+    int open_set[] = {30, 36, 42};
+    int idle_set[] = {20, 26};
+    int soup_set[] = {4, 3, 2};
     int n = 300;
     printf("hp,open,idle1,soup,novice,inter,expert,exp_min,exp_hp,score\n");
     for (int a = 0; a < 5; a++) for (int b = 0; b < 3; b++) for (int c = 0; c < 2; c++) for (int d = 0; d < 3; d++) {
@@ -457,7 +458,7 @@ static void set_rule(const char *name, int v) {
 #define R(x) if (!strcmp(name, #x)) CFG.r.x = v;
     R(edit_lock) R(dmg_windows) R(parry_forfeit) R(anchor_limit) R(skycatch_off) R(pending_hits) R(landing_return)
     R(health_persist) R(fight_lock) R(roster_fixed) R(no_regen) R(counted_gate) R(caulker_invuln) R(stoker_puff)
-    R(deckhand_gaff) R(mob_disengage)
+    R(deckhand_gaff) R(mob_disengage) R(pressure_nostag)
 #undef R
 }
 
@@ -476,13 +477,14 @@ static void cheese_wick_row(const Policy *wp, int strat, const char *rule, int n
         run_jobs(jobs, n);
         Stats s; stats_of(jobs, n, &s);
         for (int f = 0; f < n; f++) { refused += jobs[f].edits_refused; tried += jobs[f].edits_tried; }
-        float dmg = 0; for (int f = 0; f < n; f++) dmg += jobs[f].dealt;
-        // pass: cheese no better than honest expert play (+5 points), or at least 1.5x slower
-        int faster = s.att_win > 0 && s.att_mins < hon->att_mins / 1.5f;
-        int pass = (s.att_win <= hon->att_win + 0.05f && s.win <= hon->win + 0.05f) || (!faster && s.att_mins >= hon->att_mins * 1.5f);
-        if (s.att_win <= hon->att_win + 0.05f && s.win <= hon->win + 0.05f) pass = 1;
-        printf("| %s | %s | %s | %.0f%% | %.0f%% | %.2f | %s |\n", STRATN[strat], rule ? rule : "-", off ? "OFF (exploit)" : "on",
-               s.win * 100, s.att_win * 100, s.att_mins, off ? (pass ? "contained by AI" : "EXPLOIT (rule needed)") : (pass ? "PASS" : "FAIL"));
+        // exploit = wins about as often as honest play (or more) while being clearly faster or safer
+        int as_often = s.att_win >= hon->att_win - 0.05f || s.win > hon->win + 0.05f;
+        int faster = s.att_win > 0 && s.att_mins < hon->att_mins * 0.8f;
+        int safer = s.dmg < hon->dmg * 0.5f;
+        int better = s.att_win > hon->att_win + 0.05f || s.win > hon->win + 0.05f;
+        int pass = !(better || (as_often && (faster || safer)));
+        printf("| %s | %s | %s | %.0f%% | %.0f%% | %.2f | %.1f | %s |\n", STRATN[strat], rule ? rule : "-", off ? "OFF (exploit)" : "on",
+               s.win * 100, s.att_win * 100, s.att_mins, s.dmg, off ? (pass ? "contained by AI" : "EXPLOIT (rule needed)") : (pass ? "PASS" : "FAIL"));
         if (tried) printf("|  | edits refused | %d / %d |  |  |  |  |\n", refused, tried);
         free(jobs);
         CFG = save;
@@ -523,8 +525,8 @@ static void cheese_suite(const Policy *wp, Policy *mp, int n) {
     }
     CFG = save;
     printf("\n### Cheese suite: Wick (expert-level adversarial bots, up to 3 attempts with phase checkpoints, %d fights per row)\n\n", n);
-    printf("Honest expert baseline: attempt-1 win %.0f%%, win within 3 attempts %.0f%%, %.2f min to win.\n\n", hon.win * 100, hon.att_win * 100, hon.att_mins);
-    printf("| exploit | rule | rule state | attempt-1 win | win in 3 attempts | min to win | result |\n|---|---|---|---|---|---|---|\n");
+    printf("Honest expert baseline: attempt-1 win %.0f%%, win within 3 attempts %.0f%%, %.2f min to win, %.1f damage taken.\n\n", hon.win * 100, hon.att_win * 100, hon.att_mins, hon.dmg);
+    printf("| exploit | rule | rule state | attempt-1 win | win in 3 attempts | min to win | dmg taken/attempt-run | result |\n|---|---|---|---|---|---|---|---|\n");
     cheese_wick_row(wp, STRAT_PILLAR_UP, "edit_lock", n, &hon, 1, 0);
     cheese_wick_row(wp, STRAT_DIG_DOWN, "edit_lock", n, &hon, 1, 0);
     cheese_wick_row(wp, STRAT_BOX, "edit_lock", n, &hon, 1, 0);
@@ -596,6 +598,7 @@ static void cheese_suite(const Policy *wp, Policy *mp, int n) {
     cheese_mob_row(mp, STRAT_LEDGE, "mob_disengage", n, 3, hk[3], hhp[3]);
     cheese_mob_row(mp, STRAT_BOX, 0, n, 0, hk[0], hhp[0]);
     cheese_mob_row(mp, STRAT_STARE, "caulker_invuln", n, 2, hk[2], hhp[2]);
+    cheese_mob_row(mp, STRAT_STARE, "pressure_nostag", n, 2, hk[2], hhp[2]);
     cheese_mob_row(mp, STRAT_HUG, "stoker_puff", n, 4, hk[4], hhp[4]);
     cheese_mob_row(mp, STRAT_AUTOCLICK, "counted_gate", n, 0, hk[0], hhp[0]);
     // pathing into the void: mobs never step over void on their own (Bolter charges are the one intended exception)
@@ -704,7 +707,7 @@ static void apply_overrides(void) {
         if (!eq) continue;
         *eq = 0; int v = atoi(eq + 1);
 #define K(x) if (!strcmp(tok, #x)) CFG.k.x = v;
-        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_opening) K(soup_credits) K(weapon) K(max_attempts)
+        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_opening) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra)
 #undef K
         set_rule(tok, v);
     }

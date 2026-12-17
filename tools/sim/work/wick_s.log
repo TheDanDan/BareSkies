@@ -1,0 +1,16 @@
+gen    0 fit 0.404 | win nov 0.12 int 0.75 exp 1.00 | exp 2.2 min hp 13.9 | 0s
+gen   10 fit 0.403 | win nov 0.08 int 0.63 exp 1.00 | exp 2.1 min hp 13.6 | 3s
+gen   20 fit 0.442 | win nov 0.08 int 0.62 exp 1.00 | exp 2.1 min hp 14.1 | 5s
+gen   30 fit 0.435 | win nov 0.06 int 0.63 exp 1.00 | exp 2.1 min hp 14.4 | 7s
+gen   40 fit 0.394 | win nov 0.06 int 0.67 exp 0.99 | exp 2.1 min hp 14.2 | 9s
+gen   50 fit 0.493 | win nov 0.07 int 0.64 exp 1.00 | exp 2.1 min hp 14.0 | 11s
+gen   60 fit 0.410 | win nov 0.05 int 0.61 exp 0.98 | exp 2.1 min hp 13.8 | 12s
+gen   70 fit 0.410 | win nov 0.07 int 0.65 exp 0.98 | exp 2.1 min hp 13.7 | 15s
+gen   80 fit 0.398 | win nov 0.06 int 0.67 exp 0.98 | exp 2.1 min hp 13.8 | 17s
+gen   90 fit 0.414 | win nov 0.13 int 0.68 exp 1.00 | exp 2.1 min hp 13.5 | 19s
+gen  100 fit 0.496 | win nov 0.09 int 0.65 exp 0.99 | exp 2.1 min hp 13.9 | 21s
+gen  110 fit 0.478 | win nov 0.09 int 0.67 exp 1.00 | exp 2.1 min hp 13.8 | 23s
+gen  120 fit 0.442 | win nov 0.10 int 0.64 exp 0.98 | exp 2.1 min hp 13.4 | 24s
+gen  130 fit 0.420 | win nov 0.10 int 0.68 exp 0.99 | exp 2.1 min hp 13.2 | 26s
+gen  140 fit 0.441 | win nov 0.08 int 0.61 exp 0.99 | exp 2.1 min hp 13.3 | 28s
+gen  149 fit 0.446 | win nov 0.07 int 0.67 exp 0.99 | exp 2.1 min hp 13.0 | 30s

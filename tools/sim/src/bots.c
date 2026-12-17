@@ -113,7 +113,11 @@ static void wick_bot(World *w, int pi) {
         if (n) switch (k->act) {
         case WA_GALE: {
             if (k->state != WS_WIND) break;
-            float rx = px - wx, rz = pz - wz, along = rx * k->dirx + rz * k->dirz, perp = -rx * k->dirz + rz * k->dirx;
+            float rx = px - wx, rz = pz - wz;
+            int bl = 0; float bp_ = 1e9;
+            for (int l = 0; l < k->nl; l++) { float pp = fabsf(-rx * k->ldz[l] + rz * k->ldx[l]); if (pp < bp_ && rx * k->ldx[l] + rz * k->ldz[l] > -1) { bp_ = pp; bl = l; } }
+            float ldx = k->ldx[bl], ldz = k->ldz[bl];
+            float along = rx * ldx + rz * ldz, perp = -rx * ldz + rz * ldx;
             int inzone = along > -1 && along < WK_GALE_LEN + 1 && fabsf(perp) < WK_GALE_HALF + 0.6f;
             int covered = !ray_clear(&w->ar, wx, 1.0f, wz, px, P->b.y + 1.0f, pz);
             if (plan && will && !covered) {
@@ -122,8 +126,8 @@ static void wick_bot(World *w, int pi) {
             }
             if (covered) break;
             float s = perp > 0 ? 1.0f : -1.0f;
-            if (fabsf(perp) < 0.3f) { s = S->side[WSLOT]; if (rng_f(&w->rng) < bp->smart) s = (-k->dirz * -px + k->dirx * -pz) > 0 ? 1.0f : -1.0f; }
-            if (will) consider(&ev, inzone, -k->dirz * s, k->dirx * s, (WK_GALE_HALF + 0.7f - fabsf(perp)) / SPRINT, (float)left, bp->margin);
+            if (fabsf(perp) < 0.3f) { s = S->side[WSLOT]; if (rng_f(&w->rng) < bp->smart) s = (-ldz * -px + ldx * -pz) > 0 ? 1.0f : -1.0f; }
+            if (will) consider(&ev, inzone, -ldz * s, ldx * s, (WK_GALE_HALF + 0.7f - fabsf(perp)) / SPRINT, (float)left, bp->margin);
             break;
         }
         case WA_UPDRAFT: {
@@ -131,9 +135,10 @@ static void wick_bot(World *w, int pi) {
                 if (P->lifted) { gx = wx; gz = wz; goal_set = 1; swing = 1; }
                 break;
             }
-            float dc = dist2d(px, pz, k->px, k->pz);
+            int bl = 0; float dc = 1e9;
+            for (int l = 0; l < k->nl; l++) { float dd = dist2d(px, pz, k->lx[l], k->lz[l]); if (dd < dc) { dc = dd; bl = l; } }
             if (plan && k->target == pi) { gx = k->px; gz = k->pz; goal_set = 1; break; }   // step in, hit it in the air
-            float ex = px - k->px, ez = pz - k->pz;
+            float ex = px - k->lx[bl], ez = pz - k->lz[bl];
             if (dc < 0.3f) { ex = -px; ez = -pz; }
             norm2(&ex, &ez);
             if (will) consider(&ev, dc < WK_UPD_R + 0.5f, ex, ez, (WK_UPD_R + 0.8f - dc) / SPRINT, (float)left, bp->margin);
@@ -302,7 +307,7 @@ static void mob_bot(World *w, int pi) {
         float want = T->r + 2.4f;
         if (fear == tidx && stag < 0) want = T->r + 4.0f;
         if (T->kind == K_STOKER && T->state != MS_TELL) want = T->r + 1.5f;  // run into the dead zone
-        if (T->kind == K_CAULKER && !(T->state == MS_OPEN || T->state == MS_DORMANT || T->state == MS_TELL || T->state == MS_RECOVER)) want = 5;
+        if (T->kind == K_CAULKER && !(T->state == MS_OPEN || T->state == MS_DORMANT || T->state == MS_TELL || T->state == MS_RECOVER)) want = 3.2f;
         float radial = clampf(td - want, -1.5f, 3.0f);
         dx = tdx / td * radial; dz = tdz / td * radial;
         if (td < want + 1) {
@@ -319,6 +324,9 @@ static void mob_bot(World *w, int pi) {
     if (ped < 2.5f && (ev.active || fear >= 0) && rng_f(&w->rng) < bp->panic * 0.1f) { float th = rng_f(&w->rng) * 6.28f; dx = cosf(th); dz = sinf(th); }
     else edge_guard(w, P, &dx, &dz);
     float yaw = atan2f(tdz, tdx);
+    // a waiting Caulker: look away on purpose (staring freezes it into a pressure lunge), listen, turn late
+    if (T->kind == K_CAULKER && stag < 0 && (T->state == MS_FROZEN || T->state == MS_GRACE || T->state == MS_SEEK || T->state == MS_PRESSURE) &&
+        rng_f(&w->rng) < 0.5f + bp->smart * 0.5f) yaw = atan2f(-tdz, -tdx);
     if (t < S->look_until && S->look_mob < w->nm && w->m[S->look_mob].alive) yaw = atan2f(w->m[S->look_mob].b.z - pz, w->m[S->look_mob].b.x - px);
     if (look >= 0 && stag != look) yaw = atan2f(w->m[look].b.z - pz, w->m[look].b.x - px);
     if (sprint && (dx || dz) && dx * cosf(yaw) + dz * sinf(yaw) < 0.5f) sprint = 0;
