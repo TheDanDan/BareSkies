@@ -59,3 +59,27 @@ gcc -O2 -o out/bs_v1 old/train_v1.c old/sim_v1.c old/bots_v1.c src/ai.c -Iold -I
 - The brief's expert boss target (50-75% win) conflicts with the docs' fairness contract (judge_opus targets expert >= 95%):
   with generous telegraphs and a movement answer to every attack, a bot that dodges reliably rarely loses. Needs either
   more attrition (soup budget, HP, opening length) or an explicit decision from the owner.
+
+## v2 implementation notes (decisions already made, for the next session)
+- Authority: A_final §8/§11, then judge_opus §4 / judge_sol §4 for gaps. Where they conflict: Gale lane length 32
+  (sol, kills the far-side safe zone), soup = 8 credits per attempt with a 400 t cooldown (sol), an override consumes its
+  bag bit if present (sol), Dive f3 weight starts at -2 (opus), weights clamped to -16..15 (opus).
+- Knockback and pushes are applied as swept displacement over 10 t (sol), so coastline danger is kept; the player
+  knockback gate is 30 t; Wick's attacks ignore i-frames and hit each player at most once per attack.
+- Wick damage only in openings (sink 6 t, then 36 t, 2 counted hits per player, Blade 9) and stuns (5 hits, x1.5 floored =
+  13, then 120 t immunity). Updraft stun: a counted hit while the hitter's feet are > +1 during the lift (the trigger hit
+  itself deals no damage). Bell stun: the dive path crosses a pillar, the target moved >= 2 after the lock, and that bell is
+  unused this phase. Parry: a counted hit in the last 16 t of Inhale, forfeited by any swing since cast start.
+- Learned parts of Wick within the docs' contract: the 40 scorer weights (order and target inside the shuffle bag) plus an
+  optional 8-weight glide-point scorer that picks among the docs' 8 legal compass points (same constraints a-c). Mobs: the
+  docs' default goals (Deckhand 2 inland, Caulker 2 behind) stay as the default macro; a scorer may choose flank/behind/
+  hold/attack-now within the docs' triggers, attack tokens (<= 2 winding up per player) and stall rules.
+- Bots: reaction novice 400+-150 ms, intermediate 280 (brief) / 250+-80 (opus), expert 180-200 +-40 ms; a dodge is
+  attempted when time left <= reaction + travel + margin; expert parry 85%, cover 95%; experts step into Updraft to stun when
+  Wick isn't immune, bait bells, run in on Scorch, eat soup at <= 10 HP when safe.
+- Cheese suite design: each exploit is a STRAT_* scripted player (see sim.h). Pass = cheese win rate <= honest expert + 5
+  points, or a win at least 1.5x slower / with more damage taken. Rule tests (edit lock, anchors, gamemode, relog, void
+  elevator) run rule-on (must hold) and rule-off (shows the exploit and how the AI responds).
+- Targets: the brief's bands (novice < 5%, intermediate 10-30%, expert 50-75% solo; 2 experts 50-80%; mobs: 3-mob group
+  kills intermediate > 40%, expert 10-25%; single mob beaten by intermediate > 85%), evaluated solo and 2-4 players
+  separately (solo must not be worse than co-op by more than ~15 points).
