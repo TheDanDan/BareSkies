@@ -1,3 +1,12 @@
+# STATUS (2026-12-17): FINAL
+
+Done. See RESULTS.md (targets, cheese table, firmware rules, knobs, cost) and play/wick.html (playable boss).
+Final knobs: work/final_knobs.txt. Final weights: work/wick_final.pol (Wick), work/mobs_s.pol (mobs) -> out/ai_weights.h.
+Reproduce: sh reproduce.sh.
+Open items: mob targets unreachable under the design numbers (RESULTS §3 recommendation); expert end HP 56% (target ≤ 50%);
+co-op experts about +8 points over solo.
+
+---
 # tools/sim status (checkpoint, 2026-12-16)
 
 Host-only combat simulator and AI trainer for BareSkies mobs and the boss. No firmware is touched.

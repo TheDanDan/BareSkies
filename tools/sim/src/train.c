@@ -707,7 +707,7 @@ static void apply_overrides(void) {
         if (!eq) continue;
         *eq = 0; int v = atoi(eq + 1);
 #define K(x) if (!strcmp(tok, #x)) CFG.k.x = v;
-        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_opening) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra)
+        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_opening) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra) K(hook_cd)
 #undef K
         set_rule(tok, v);
     }

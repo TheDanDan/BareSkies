@@ -1,0 +1,39 @@
+
+### Wick, attempt 1 (fresh from Phase 1), held-out seeds, 600 fights per row
+
+| players | skill | win % (reach 20%) | win % per player-equivalent | winning fight min | end HP of winners | win within 3 attempts % | parries/fight | bell stuns/fight | updraft stuns/fight | falls/fight |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | novice | 0.0 | 0.0 | 0.00 | 0.0 | 0.8 | 0.02 | 0.41 | 2.15 | 0.00 |
+| 1 | intermediate | 15.0 | 15.0 | 3.26 | 7.5 | 76.2 | 1.99 | 1.46 | 2.83 | 0.00 |
+| 1 | expert | 84.8 | 84.8 | 2.85 | 11.2 | 99.8 | 1.70 | 2.04 | 5.24 | 0.00 |
+
+_Expert solo: attack mix_ gale 21%  updraft 35%  dive 23%  scorch 10%  inhale 11%   _damage taken by source_ gale 18%  updraft 1%  dive 28%  inhale 53%  
+
+| players | skill | win % (reach 20%) | win % per player-equivalent | winning fight min | end HP of winners | win within 3 attempts % | parries/fight | bell stuns/fight | updraft stuns/fight | falls/fight |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2 | intermediate | 12.0 | 12.0 | 4.02 | 6.2 | 74.5 | 3.98 | 1.29 | 5.66 | 0.00 |
+| 2 | expert | 92.2 | 92.2 | 3.41 | 10.9 | 100.0 | 1.59 | 1.74 | 8.10 | 0.00 |
+| 3 | intermediate | 8.0 | 8.0 | 4.18 | 4.7 | 73.8 | 4.68 | 1.26 | 7.80 | 0.00 |
+| 3 | expert | 92.3 | 92.3 | 3.53 | 9.7 | 100.0 | 1.62 | 1.60 | 9.44 | 0.00 |
+| 4 | intermediate | 10.3 | 10.3 | 4.22 | 5.0 | 82.8 | 5.20 | 1.27 | 8.93 | 0.00 |
+| 4 | expert | 93.3 | 93.3 | 3.55 | 9.2 | 100.0 | 1.52 | 1.62 | 10.08 | 0.00 |
+
+### Ordinary mobs on an island patch (iron sword, Hook), held-out seeds, 600 fights per row
+
+| scenario | skill | player killed % | edge-kill share of deaths | void falls/fight | survivor end HP | mobs killed/fight | mobs despawned/fight | staggers/fight |
+|---|---|---|---|---|---|---|---|---|
+| 3 mixed mobs | novice | 0.8 | 0% | 0.02 | 17.7 | 2.79 | 0.19 | 1.00 |
+| 3 mixed mobs | intermediate | 0.3 | 0% | 0.01 | 18.3 | 2.86 | 0.13 | 1.13 |
+| 3 mixed mobs | expert | 0.3 | 0% | 0.00 | 17.8 | 2.84 | 0.15 | 1.45 |
+| 1 Deckhand | novice | 0.0 | 0% | 0.00 | 20.0 | 1.00 | 0.00 | 0.01 |
+| 1 Deckhand | intermediate | 0.0 | 0% | 0.00 | 20.0 | 0.99 | 0.01 | 0.08 |
+| 1 Deckhand | expert | 0.0 | 0% | 0.00 | 20.0 | 0.98 | 0.02 | 0.03 |
+| 1 Caulker | novice | 0.0 | 0% | 0.00 | 20.0 | 0.99 | 0.01 | 0.88 |
+| 1 Caulker | intermediate | 0.0 | 0% | 0.00 | 20.0 | 0.99 | 0.01 | 0.98 |
+| 1 Caulker | expert | 0.0 | 0% | 0.00 | 20.0 | 0.95 | 0.05 | 0.99 |
+| 1 Bolter | novice | 0.0 | 0% | 0.00 | 19.0 | 0.96 | 0.04 | 0.32 |
+| 1 Bolter | intermediate | 0.0 | 0% | 0.00 | 18.5 | 0.97 | 0.03 | 0.26 |
+| 1 Bolter | expert | 0.0 | 0% | 0.00 | 18.4 | 0.94 | 0.06 | 0.28 |
+| 1 Stoker | novice | 0.0 | 0% | 0.00 | 19.0 | 0.99 | 0.01 | 0.04 |
+| 1 Stoker | intermediate | 0.0 | 0% | 0.00 | 18.7 | 0.97 | 0.03 | 0.02 |
+| 1 Stoker | expert | 0.0 | 0% | 0.00 | 18.6 | 0.97 | 0.03 | 0.05 |

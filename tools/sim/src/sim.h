@@ -70,6 +70,7 @@ typedef struct {
     int wk_hp_base, wk_hp_per, wk_idle_p1, wk_idle_p2, wk_opening;
     int soup_credits;     // per attempt
     int idle_group_pct;
+    int hook_cd;          // Hook cooldown on the deck (ticks; 0 = 60)
     int group_extra;      // 1 = in groups Gale/Updraft also mark (n/2) more roster members   // IDLE shrinks with roster size: idle * 100 / (100 + (n-1) * pct)
     int weapon;           // player damage per counted hit (iron 6, Blade 9)
     int fight_ticks_mobs, fight_ticks_wick;

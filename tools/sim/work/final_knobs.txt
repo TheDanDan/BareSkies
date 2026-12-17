@@ -1,0 +1,1 @@
+wk_hp_base=1000,soup_credits=2,wk_opening=30,wk_idle_p1=26,wk_idle_p2=17,wk_hp_per=1500,group_extra=2,hook_cd=240

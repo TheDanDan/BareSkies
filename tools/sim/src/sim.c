@@ -1188,7 +1188,7 @@ static void player_apply(World *w, int pi) {
         if (s->in_hook && w->tick >= p->hook_ready) {
             int inhale = deck(w) && w->wk.state == WS_WIND && w->wk.act == WA_INHALE;
             if (!inhale && dist2d(px0, pz0, s->hook_tx, s->hook_tz) <= 20 && hook_anchor_ok(w, s->hook_tx, s->hook_ty, s->hook_tz)) {
-                p->hook_left = 12; p->hook_x = s->hook_tx; p->hook_y = s->hook_ty; p->hook_z = s->hook_tz; p->hook_ready = w->tick + 60;
+                p->hook_left = 12; p->hook_x = s->hook_tx; p->hook_y = s->hook_ty; p->hook_z = s->hook_tz; p->hook_ready = w->tick + ((deck(w) && CFG.k.hook_cd) ? CFG.k.hook_cd : 60);
             }
         }
         // sky-catch: an airborne player over the void hooks empty sky (islands; arena only if the rule is off)

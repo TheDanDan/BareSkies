@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wick boss fight playtest</title>
+<meta name="claude:search" content="A playable top-down boss fight against Wick, a hovering flame spirit on a round wooden deck with four stone pillars. You dodge telegraphed gusts, lifts, dives, fire rings and an inhale, then strike in short openings and stuns. An action boss-battle prototype in the style of a Souls-like arena fight, played with the keyboard and mouse.">
+<style>
+  :root { --bg:#0d1117; --ink:#e6e6e6; --dim:#8b949e; --acc:#f0b429; }
+  html,body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui,sans-serif; }
+  #wrap { display:flex; gap:16px; padding:12px; justify-content:center; flex-wrap:wrap; }
+  canvas { background:#05070b; border:1px solid #222; cursor:crosshair; }
+  #side { width:300px; }
+  h1 { font-size:18px; margin:0 0 6px; }
+  .bar { height:14px; background:#222; border-radius:3px; overflow:hidden; margin:3px 0 8px; position:relative; }
+  .bar > div { height:100%; }
+  .bar .mark { position:absolute; top:0; bottom:0; width:2px; background:#fff8; }
+  kbd { background:#222; border:1px solid #444; border-radius:3px; padding:0 4px; font-size:12px; }
+  button, select { background:#1f2937; color:var(--ink); border:1px solid #444; border-radius:4px; padding:5px 10px; cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  .dim { color:var(--dim); font-size:12px; }
+  #log { height:150px; overflow:auto; font-size:12px; color:var(--dim); border-top:1px solid #222; margin-top:8px; padding-top:4px; }
+  table { border-collapse:collapse; font-size:12px; } td { padding:1px 6px 1px 0; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="760" height="760"></canvas>
+  <div id="side">
+    <h1>Wick: Relief Watch deck</h1>
+    <div class="dim">Same rules, timings, knobs and trained scorer weights as <code>tools/sim</code> (20 TPS). Top-down view.</div>
+    <div style="margin-top:8px">Wick <span id="wkhp"></span></div>
+    <div class="bar"><div id="wkbar" style="background:#c084fc;width:100%"></div><div class="mark" style="left:60%"></div><div class="mark" style="left:20%"></div></div>
+    <div>You <span id="plhp"></span></div>
+    <div class="bar"><div id="plbar" style="background:#4ade80;width:100%"></div></div>
+    <div id="status" style="min-height:40px"></div>
+    <div style="margin:8px 0">
+      <select id="mode">
+        <option value="hard" selected>Hard: final tuned (HP 1000, opening 30, idle 26/17, 2 soups) + trained AI</option>
+        <option value="doc">Design defaults (HP 720, opening 36, idle 30/20, 8 soups) + trained AI</option>
+        <option value="easy">Practice (HP 400, opening 40, idle 40/30, 8 soups), design-doc AI</option>
+      </select>
+    </div>
+    <button id="start">Start fight (Enter)</button>
+    <button id="pause">Pause (P)</button>
+    <h3 style="margin:12px 0 4px;font-size:14px">Controls</h3>
+    <table>
+      <tr><td><kbd>W A S D</kbd></td><td>move (screen-relative)</td></tr>
+      <tr><td><kbd>Shift</kbd></td><td>sprint</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>jump</td></tr>
+      <tr><td><kbd>Click</kbd></td><td>swing (counts every 12 t = 0.6 s; reach 3.5)</td></tr>
+      <tr><td><kbd>E</kbd></td><td>Hook toward the mouse (7 blocks, 12 s cooldown, not during Inhale)</td></tr>
+      <tr><td><kbd>F</kbd></td><td>soup (+8 HP over 1.6 s, 20 s cooldown)</td></tr>
+    </table>
+    <h3 style="margin:12px 0 4px;font-size:14px">How to hurt Wick</h3>
+    <div class="dim">
+      Wick only takes damage in an <b style="color:#facc15">opening</b> (after every attack, 2 hits each) or a <b style="color:#f87171">stun</b> (5 hits at 1.5×).<br>
+      • <b>Gale</b>: lane from Wick toward you. Step out sideways or hide behind a pillar.<br>
+      • <b>Updraft</b>: ring under you. Stay in and get lifted, then hit Wick while airborne to stun it. Or step out.<br>
+      • <b>Dive</b>: locks your spot when the whistle ends. Put a pillar between you and Wick and move 2+ blocks for a <b>bell stun</b> (once per pillar per phase).<br>
+      • <b>Scorch</b> (phase 2): get within 5 blocks of the centre.<br>
+      • <b>Inhale</b> (phase 2): pulls you in. Hit in the last 0.8 s (Wick drops low) to <b>parry</b>. A swing earlier forfeits the parry. Or break line of sight.<br>
+      Hugging Wick forces an Updraft. Falling off returns you to the landing farthest from Wick for 4 HP.<br>
+      You win when Wick reaches 20%. Dying restarts from the current phase.
+    </div>
+    <div id="log"></div>
+  </div>
+</div>
+<script>
+"use strict";
+// ---------- constants (tools/sim/src/mob_tune.h) ----------
+const T = {
+  P2_FRAC:0.60, P3_FRAC:0.20, TRANSITION:40, HOVER:4, WR:0.75, WH:3, LEASH:14, GLIDE:0.3, GLIDE_DIST:6,
+  OPEN_SINK:6, OPEN_HITS:2, STUN_HITS:5, STUN_MULT:1.5, STUN_IMMUNE:120,
+  GALE_WIND:[26,22], GALE_LEN:32, GALE_HALF:1.25, GALE_DMG:6, GALE_PUSH:0.85, GALE_PUSH_T:6,
+  UPD_WIND:[36,30], UPD_R:2, UPD_LIFT_T:10, UPD_FALL_T:40, UPD_DMG:4, UPD_STUN:60,
+  DIVE_WIND:[24,20], DIVE_TRAVEL:14, DIVE_R:1.75, DIVE_DMG:8, DIVE_STUN:80, DIVE_MOVED:2,
+  SCORCH_GLIDE:20, SCORCH_TELL:52, SCORCH_SAFE:5, SCORCH_DMG:8,
+  INH_WIND:50, INH_PARRY:16, INH_PULL:0.08, INH_DMG:8, INH_STUN:100,
+  HUG_R:5, HUG_T:120, HUG_CLEAR:40, HUG_LIMIT:200,
+  RETURN_DMG:4, RETURN_SHIELD:20, SOUP_CD:400, SOUP_HEAL:8, SOUP_EAT:32,
+  DECK_R:16, PILLAR_H:6, REACH:3.5, GATE:12, WEAPON:9, HOOK_CD:240, KB_GATE:30,
+};
+const PILLARS = [[7,7],[-7,7],[7,-7],[-7,-7]];
+const GAPS = [[16,0],[-16,0],[0,16],[0,-16]];
+const LANDINGS = [[12,0],[-12,0],[0,12],[0,-12]];
+const A = { GALE:0, UPDRAFT:1, DIVE:2, SCORCH:3, INHALE:4 };
+const ANAME = ["Gale","Updraft","Dive","Scorch","Inhale"];
+// trained scorer (work/wick_final.pol): w[a*8+f] for 5 actions x 8 features, then 8 glide weights
+const W_TRAINED = [11,12,-6,-1,2,-7,2,-3, -3,-5,-1,5,-4,-3,-11,5, 11,-3,-5,8,-4,-2,3,15, 5,7,-3,7,1,-1,2,15, -2,8,0,3,10,6,-1,15, 5,-7,-9,-1,4,-13,8,0];
+const MODES = {
+  hard: { hp:1000, open:30, idle:[26,17], soup:2, w:W_TRAINED },
+  doc:  { hp:720,  open:36, idle:[30,20], soup:8, w:W_TRAINED },
+  easy: { hp:400,  open:40, idle:[40,30], soup:8, w:null },
+};
+
+// ---------- rng ----------
+let seed = (Date.now() ^ 0x9e3779b9) >>> 0;
+function rnd() { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0); }
+
+// ---------- geometry ----------
+const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
+const d2 = (ax,az,bx,bz) => Math.hypot(ax-bx, az-bz);
+function inPillar(x, z, r) { for (const [cx,cz] of PILLARS) if (Math.abs(x-cx) < 1+r && Math.abs(z-cz) < 1+r) return true; return false; }
+// 2D segment vs pillar squares (pillars are 6 tall: block every ray that stays below y 6)
+function segHitsPillar(ax, az, bx, bz) {
+  for (const [cx,cz] of PILLARS) {
+    let t0 = 0, t1 = 1; const dx = bx-ax, dz = bz-az;
+    const clip = (p, q) => { if (p === 0) return q >= 0; const r = q/p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } return true; };
+    if (clip(-dx, ax-(cx-1)) && clip(dx, (cx+1)-ax) && clip(-dz, az-(cz-1)) && clip(dz, (cz+1)-az) && t0 < t1) return true;
+  }
+  return false;
+}
+function rayClear(ax, ay, az, bx, by, bz) { if (ay > T.PILLAR_H && by > T.PILLAR_H) return true; return !segHitsPillar(ax, az, bx, bz); }
+
+// ---------- state ----------
+let cfg, P, K, tick, running = false, paused = false, ended = null, checkpoint, keys = {}, mouse = {x:0, z:0, down:false}, logLines = [];
+function log(s) { logLines.unshift(`[${(tick/20).toFixed(1)}s] ${s}`); logLines.length = Math.min(logLines.length, 60); document.getElementById("log").innerHTML = logLines.join("<br>"); }
+
+function newPlayer() {
+  return { x:12, z:0, y:0, vy:0, ground:true, hp:20, alive:true, lastCounted:-99, lastSwing:-99, swingAnim:0,
+    soups:cfg.soup, soupReady:0, eatUntil:0, hookReady:0, hookLeft:0, hx:0, hz:0, kbLeft:0, kbx:0, kbz:0, kbGate:0,
+    liftT:0, lifted:false, liftHit:false, shield:0, hug:0, away:0, vx:0, vz:0, dmgFrom:[0,0,0,0,0,0], lastActive:0 };
+}
+function newWick(hp, phase) {
+  return { x:0, z:-6, y:T.HOVER, maxhp:cfg.hp, hp, phase, state:"IDLE", timer:40, act:-1, bag:0, lastDraw:-1,
+    age:[0,0,0,0,0], uses:[0,0,0,0,0], gx:0, gz:-6, px:0, pz:0, py:0, dirx:1, dirz:0, windLen:0, resLen:0,
+    hitsLeft:0, forfeit:false, immuneUntil:0, bellUsed:0, dmgRing:new Array(100).fill(0), liftOpen:false,
+    sx:0, sz:0, sy:0, override:-1, lastWasOverride:false, lastHugOverride:-999, forced:false, stuns:0, parries:0, bells:0 };
+}
+function startFight(fromPhase) {
+  cfg = MODES[document.getElementById("mode").value];
+  tick = 0; ended = null;
+  P = newPlayer();
+  const phase = fromPhase || 1;
+  K = newWick(phase === 2 ? T.P2_FRAC * cfg.hp : cfg.hp, phase);
+  K.bag = 0;
+  checkpoint = phase;
+  running = true; paused = false; logLines = [];
+  log(phase === 2 ? "Retry from phase 2." : "Wick rises from the Relief Watch deck.");
+}
+
+// ---------- Wick ----------
+function windLen(a) { const p2 = K.phase >= 2 ? 1 : 0; return a === A.GALE ? T.GALE_WIND[p2] : a === A.UPDRAFT ? T.UPD_WIND[p2] : a === A.DIVE ? T.DIVE_WIND[p2] : a === A.SCORCH ? T.SCORCH_GLIDE + T.SCORCH_TELL : T.INH_WIND; }
+function idleLen() { return Math.max(6, cfg.idle[K.phase >= 2 ? 1 : 0]); }
+function eligible() { return P.alive && tick >= P.shield; }
+function feats(a) {
+  const x = [];
+  x[0] = clamp(Math.floor(d2(K.x,K.z,P.x,P.z)/2), 0, 15);
+  let gd = 99; for (const [gx,gz] of GAPS) gd = Math.min(gd, d2(P.x,P.z,gx,gz));
+  x[1] = clamp(15 - Math.floor(gd), 0, 15);
+  x[2] = 0;
+  x[3] = rayClear(K.x, K.y+1.5, K.z, P.x, P.y+0.9, P.z) ? 0 : 15;
+  x[4] = clamp(Math.floor((tick - K.age[a]) / 20), 0, 15);
+  x[5] = clamp(Math.floor((20 - P.hp) * 15 / 20), 0, 15);
+  x[6] = (!P.ground && P.y > 0.1) ? 15 : 0;
+  let dmg = 0; for (const v of K.dmgRing) dmg += v;
+  x[7] = clamp(Math.floor(dmg / 8), 0, 15);
+  return x;
+}
+// design-doc init weights (work/wick0.pol), used in Practice mode
+const W_HAND = [6,9,3,-8,2,-2,0,1, -5,0,2,6,2,0,-8,4, 4,-2,-3,-2,2,3,-6,2, 7,2,4,5,2,-3,0,5, 3,5,5,-7,2,-4,0,6, 0,0,0,0,0,0,0,0]; // work/wick0.pol (design-doc init)
+function weights() { return cfg.w || W_HAND; }
+function gliderPoint() {
+  const w = weights(), rot = rnd() & 7; let best = -1, bs = -1e9, bx = 0, bz = 0;
+  const learned = w.slice(40,48).some(v => v);
+  for (let c = 0; c < 8; c++) {
+    const idx = (c + rot) & 7, th = idx * 0.7854 - 1.5708;
+    const cx = P.x + Math.cos(th) * T.GLIDE_DIST, cz = P.z + Math.sin(th) * T.GLIDE_DIST;
+    if (cx*cx + cz*cz > 169) continue;
+    let ok = true;
+    for (const [px,pz] of PILLARS) { const ex = Math.max(0, Math.abs(cx-px)-1), ez = Math.max(0, Math.abs(cz-pz)-1); if (ex*ex+ez*ez < 9) ok = false; }
+    if (!ok || !rayClear(cx, 4, cz, P.x, P.y+0.9, P.z)) continue;
+    if (!learned) { bx = cx; bz = cz; best = c; break; }
+    const tr = Math.hypot(P.x, P.z) + 1e-6;
+    let ux = P.x - cx, uz = P.z - cz; const ul = Math.hypot(ux,uz) || 1; ux /= ul; uz /= ul;
+    const out = (ux*P.x + uz*P.z) / tr, vl = Math.hypot(P.vx, P.vz);
+    const ahead = vl > 0.02 ? ((cx-P.x)*P.vx + (cz-P.z)*P.vz) / (vl * T.GLIDE_DIST) : 0;
+    let pd = 99; for (const [px,pz] of PILLARS) pd = Math.min(pd, d2(P.x,P.z,px,pz));
+    const g = [clamp(Math.floor(Math.hypot(cx,cz)),0,15), clamp(Math.floor(15*Math.max(0,out)*tr/16),0,15),
+      clamp(Math.floor(15*Math.max(0,ahead)),0,15), clamp(Math.floor(15*Math.max(0,-ahead)),0,15), 15,
+      clamp(Math.floor(d2(cx,cz,K.x,K.z)),0,15), clamp(Math.floor(pd),0,15), rnd() & 15];
+    let s = 0; for (let f = 0; f < 8; f++) s += w[40+f] * g[f];
+    if (best < 0 || s > bs) { bs = s; best = c; bx = cx; bz = cz; }
+  }
+  if (best < 0) { let ux = -P.x, uz = -P.z; const l = Math.hypot(ux,uz) || 1; bx = P.x + ux/l*6; bz = P.z + uz/l*6; const r = Math.hypot(bx,bz); if (r > 13) { bx *= 13/r; bz *= 13/r; } }
+  K.gx = bx; K.gz = bz;
+}
+function refillBag() { K.bag = K.phase >= 2 ? 0x1F : 0x07; }
+function startAttack(a) {
+  K.act = a; K.state = "WIND"; K.timer = 0; K.windLen = windLen(a); K.age[a] = tick; K.uses[a]++;
+  K.px = P.x; K.pz = P.z; K.py = P.y;
+  let dx = K.px - K.x, dz = K.pz - K.z; const l = Math.hypot(dx,dz) || 1; K.dirx = dx/l; K.dirz = dz/l;
+  K.forfeit = false; K.hitDone = false; P.lifted = false; P.liftHit = false;
+}
+function pick() {
+  if (K.override >= 0 && !K.lastWasOverride) {
+    const a = K.override; K.override = -1; K.lastWasOverride = true; K.bag &= ~(1 << a); K.forced = true;
+    log(`Wick forces ${ANAME[a]} (you were hugging it).`); startAttack(a); return;
+  }
+  K.lastWasOverride = false; K.forced = false;
+  if (!K.bag) refillBag();
+  if (!eligible()) { K.timer = 1; return; }
+  const fresh = K.bag === (K.phase >= 2 ? 0x1F : 0x07), w = weights();
+  let bs = -1e9, ba = -1;
+  for (let pass = 0; pass < 2 && ba < 0; pass++)
+    for (let a = 0; a < 5; a++) {
+      if (!(K.bag & (1 << a))) continue;
+      if (pass === 0 && fresh && a === K.lastDraw && popc(K.bag) > 1) continue;
+      const x = feats(a); let s = 0; for (let q = 0; q < 8; q++) s += w[a*8+q] * x[q];
+      s += rnd() & 31;
+      if (s > bs) { bs = s; ba = a; }
+    }
+  K.bag &= ~(1 << ba); K.lastDraw = ba; startAttack(ba);
+}
+function popc(v) { let c = 0; while (v) { c += v & 1; v >>= 1; } return c; }
+function stun(len, kind) {
+  K.state = "STUN"; K.timer = len; K.y = 0; K.hitsLeft = T.STUN_HITS; K.stuns++;
+  if (P.lifted) P.liftHit = true;
+  log(kind === 0 ? "UPDRAFT STUN! 5 hits at 1.5x." : kind === 1 ? "BELL STUN! Wick hit the pillar." : "PARRY! Wick is stunned.");
+}
+function open() { K.state = "SINK"; K.timer = T.OPEN_SINK; }
+function take(dmg) {
+  if (K.state === "TRANSITION") return;
+  const p2 = T.P2_FRAC * K.maxhp, p3 = T.P3_FRAC * K.maxhp, before = K.hp;
+  K.hp -= dmg; K.dmgRing[tick % 100] += dmg;
+  if (K.phase === 1 && before > p2 && K.hp <= p2) {
+    K.hp = p2; K.phase = 2; K.state = "TRANSITION"; K.timer = T.TRANSITION; K.bellUsed = 0; refillBag(); K.y = T.HOVER;
+    checkpoint = 2; log("PHASE 2: Scorch and Inhale join. Bells reset.");
+  } else if (K.phase === 2 && K.hp <= p3) {
+    K.hp = p3; ended = "win"; log("Wick is broken. YOU WIN.");
+  }
+}
+function hitWick() {
+  const immune = tick < K.immuneUntil;
+  switch (K.state) {
+    case "WIND":
+      if (K.act === A.INHALE && K.windLen - K.timer <= T.INH_PARRY && !K.forfeit && !immune) { stun(T.INH_STUN, 2); K.parries++; }
+      else flash("clang");
+      break;
+    case "RESOLVE":
+      if (K.act === A.UPDRAFT && P.y > 1 && !immune && K.liftOpen) { stun(T.UPD_STUN, 0); P.liftHit = true; } else flash("clang");
+      break;
+    case "OPEN": if (K.hitsLeft > 0) { K.hitsLeft--; take(T.WEAPON); flash("hit"); } else flash("clang"); break;
+    case "STUN": if (K.hitsLeft > 0) { K.hitsLeft--; take(Math.floor(T.WEAPON * T.STUN_MULT)); flash("crit"); } else flash("clang"); break;
+    default: flash("clang");
+  }
+}
+function hurt(dmg, src, kx, kz, kb) {
+  if (!P.alive || tick < P.shield) return;
+  P.hp -= dmg; P.dmgFrom[src] += dmg; hurtFlash = 6;
+  if (kb > 0 && tick >= P.kbGate) { const l = Math.hypot(kx,kz) || 1; P.kbLeft = 10; P.kbx = kx/l*kb/10; P.kbz = kz/l*kb/10; P.kbGate = tick + T.KB_GATE; }
+  if (P.hp <= 0) { P.hp = 0; P.alive = false; ended = "dead"; log(`You died (${src === 5 ? "void return" : ANAME[src]}).`); }
+}
+function resolveStart() {
+  K.state = "RESOLVE"; K.timer = 0;
+  switch (K.act) {
+    case A.GALE: K.resLen = 4; break;
+    case A.UPDRAFT: {
+      K.resLen = T.UPD_LIFT_T + T.UPD_FALL_T; K.liftOpen = true;
+      if (eligible() && d2(P.x,P.z,K.px,K.pz) <= T.UPD_R + 0.3 && P.y < 2) {
+        P.lifted = true; P.liftHit = false; P.liftT = T.UPD_LIFT_T + T.UPD_FALL_T;
+        let ux = K.x - P.x, uz = K.z - P.z; let l = Math.hypot(ux,uz);
+        if (l < 0.1) { ux = -P.x; uz = -P.z; l = Math.hypot(ux,uz) || 1; }
+        K.x = P.x + ux/l*2.75; K.z = P.z + uz/l*2.75; K.y = 5;
+        log("Lifted! Hit Wick before you land.");
+      }
+      break;
+    }
+    case A.DIVE: K.resLen = T.DIVE_TRAVEL; K.px = P.x; K.pz = P.z; K.py = P.y; K.sx = K.x; K.sz = K.z; K.sy = K.y; break;
+    case A.SCORCH:
+      if (eligible() && Math.hypot(P.x,P.z) > T.SCORCH_SAFE) hurt(T.SCORCH_DMG, A.SCORCH, 0,0,0);
+      K.resLen = 1; break;
+    case A.INHALE:
+      if (eligible() && rayClear(K.x, K.y+1.5, K.z, P.x, P.y+1, P.z)) hurt(T.INH_DMG, A.INHALE, 0,0,0);
+      K.resLen = 1; break;
+  }
+}
+function wickUpdate() {
+  if (ended) return;
+  switch (K.state) {
+    case "TRANSITION": { const l = Math.hypot(K.x,K.z); if (l > 0.3) { K.x -= K.x/l*Math.min(l,T.GLIDE); K.z -= K.z/l*Math.min(l,T.GLIDE); } if (--K.timer <= 0) { K.state = "IDLE"; K.timer = idleLen(); gliderPoint(); } break; }
+    case "IDLE": {
+      const dx = K.gx-K.x, dz = K.gz-K.z, l = Math.hypot(dx,dz);
+      if (l > 0.05) { const s = Math.min(l, T.GLIDE); K.x += dx/l*s; K.z += dz/l*s; }
+      K.y = T.HOVER; if (--K.timer <= 0) pick(); break;
+    }
+    case "WIND":
+      K.timer++;
+      if (K.act === A.DIVE) K.y = T.HOVER + 3 * K.timer / K.windLen;
+      if (K.act === A.SCORCH && K.timer <= T.SCORCH_GLIDE) { const f = 1 / (T.SCORCH_GLIDE - K.timer + 1); K.x -= K.x*f; K.z -= K.z*f; }
+      if (K.act === A.INHALE) {
+        K.y = K.timer > K.windLen - T.INH_PARRY ? 1 : T.HOVER;
+        if (P.alive && !P.lifted && rayClear(K.x, K.y+1.5, K.z, P.x, P.y+0.9, P.z)) {
+          const dx = K.x-P.x, dz = K.z-P.z, l = Math.hypot(dx,dz);
+          if (l > 1.5) moveH(dx/l*T.INH_PULL, dz/l*T.INH_PULL);
+        }
+      }
+      if (K.timer >= K.windLen) resolveStart();
+      break;
+    case "RESOLVE":
+      K.timer++;
+      if (K.act === A.GALE) {
+        if (!K.hitDone && eligible()) {
+          const rx = P.x-K.x, rz = P.z-K.z, along = rx*K.dirx + rz*K.dirz, perp = Math.abs(-rx*K.dirz + rz*K.dirx);
+          if (along >= 0 && along <= T.GALE_LEN && perp <= T.GALE_HALF + 0.3 && P.y <= 3 && rayClear(K.x,1,K.z,P.x,P.y+1,P.z)) {
+            K.hitDone = true; hurt(T.GALE_DMG, A.GALE, K.dirx, K.dirz, T.GALE_PUSH * T.GALE_PUSH_T);
+          }
+        }
+      } else if (K.act === A.DIVE) {
+        const f = K.timer / T.DIVE_TRAVEL;
+        const nx = K.sx + (K.px-K.sx)*f, nz = K.sz + (K.pz-K.sz)*f; let ny = K.sy + (K.py-K.sy)*f;
+        for (let q = 0; q < 4 && K.state === "RESOLVE"; q++) {
+          const [cx,cz] = PILLARS[q];
+          if (Math.abs(nx-cx) < 1.5 && Math.abs(nz-cz) < 1.5 && ny < T.PILLAR_H + 0.5) {
+            const moved = d2(P.x,P.z,K.px,K.pz);
+            if (moved >= T.DIVE_MOVED && !(K.bellUsed >> q & 1) && tick >= K.immuneUntil && !K.forced) {
+              K.bellUsed |= 1 << q; K.x = nx; K.z = nz; stun(T.DIVE_STUN, 1); K.bells++; return;
+            }
+            ny = T.PILLAR_H + 0.5;
+          }
+        }
+        if (K.state !== "RESOLVE") return;
+        K.x = nx; K.z = nz; K.y = ny;
+        if (K.timer >= T.DIVE_TRAVEL) {
+          if (eligible() && d2(P.x,P.z,K.px,K.pz) <= T.DIVE_R + 0.3 && Math.abs(P.y-K.py) <= 2) hurt(T.DIVE_DMG, A.DIVE, 0,0,0);
+          K.y = 0.2;
+        }
+      } else if (K.act === A.UPDRAFT) {
+        if (K.timer >= T.UPD_LIFT_T + T.UPD_FALL_T) {
+          if (P.lifted && !P.liftHit) hurt(T.UPD_DMG, A.UPDRAFT, 0,0,0);
+          P.lifted = false; K.liftOpen = false;
+        }
+      }
+      if (K.state === "RESOLVE" && K.timer >= K.resLen) {
+        const r = Math.hypot(K.x,K.z); if (r > T.LEASH) { K.x *= T.LEASH/r; K.z *= T.LEASH/r; }
+        open();
+      }
+      break;
+    case "SINK": K.y = Math.max(0.2, K.y - 1); if (--K.timer <= 0) { K.state = "OPEN"; K.timer = cfg.open; K.hitsLeft = T.OPEN_HITS; K.y = 0.2; } break;
+    case "OPEN": if (--K.timer <= 0) { K.state = "IDLE"; K.timer = idleLen(); gliderPoint(); } break;
+    case "STUN": if (--K.timer <= 0) { K.immuneUntil = tick + T.STUN_IMMUNE; K.state = "IDLE"; K.timer = idleLen(); gliderPoint(); P.lifted = false; } break;
+  }
+  const r = Math.hypot(K.x,K.z); if (r > T.LEASH) { K.x *= T.LEASH/r; K.z *= T.LEASH/r; }
+  K.y = clamp(K.y, 0, 8);
+  // anti-hug
+  let counting = K.state === "WIND" || K.state === "RESOLVE" || K.state === "IDLE";
+  if (K.act === A.SCORCH && K.state !== "IDLE") counting = false;
+  if (P.alive) {
+    if (d2(P.x,P.z,K.x,K.z) < T.HUG_R) { if (counting) P.hug++; P.away = 0; } else if (++P.away >= T.HUG_CLEAR) P.hug = 0;
+    if (K.override < 0 && P.hug >= T.HUG_T && tick - K.lastHugOverride >= T.HUG_LIMIT) { K.override = A.UPDRAFT; P.hug = 0; K.lastHugOverride = tick; }
+  }
+}
+
+// ---------- player ----------
+function moveH(dx, dz) {
+  const steps = 4;
+  for (let i = 0; i < steps; i++) {
+    const nx = P.x + dx/steps; if (!(P.y < T.PILLAR_H && inPillar(nx, P.z, 0.3))) P.x = nx;
+    const nz = P.z + dz/steps; if (!(P.y < T.PILLAR_H && inPillar(P.x, nz, 0.3))) P.z = nz;
+  }
+}
+function voidReturn() {
+  let best = -1, bl = 0;
+  for (let l = 0; l < 4; l++) { const d = d2(LANDINGS[l][0], LANDINGS[l][1], K.x, K.z); if (d > best) { best = d; bl = l; } }
+  P.x = LANDINGS[bl][0]; P.z = LANDINGS[bl][1]; P.y = 0; P.vy = 0; P.ground = true; P.kbLeft = 0; P.liftT = 0; P.lifted = false; P.hookLeft = 0;
+  hurt(T.RETURN_DMG, 5, 0,0,0); P.shield = tick + T.RETURN_SHIELD;
+  log("Fell off the deck: back on the far landing (-4 HP).");
+}
+let pendingSwing = false, pendingHook = false, pendingSoup = false, hurtFlash = 0, flashes = [];
+function flash(kind) { flashes.push({kind, t:10, x:K.x, z:K.z}); }
+function playerUpdate() {
+  if (!P.alive) return;
+  // input
+  let ix = 0, iz = 0;
+  if (keys.KeyW) iz -= 1; if (keys.KeyS) iz += 1; if (keys.KeyA) ix -= 1; if (keys.KeyD) ix += 1;
+  const il = Math.hypot(ix,iz); if (il) { ix /= il; iz /= il; }
+  const eating = tick < P.eatUntil;
+  let sp = keys.ShiftLeft || keys.ShiftRight ? 0.28 : 0.216;
+  if (eating) sp = 0.07;
+  if (!P.ground && P.liftT <= 0) sp *= 1.0;
+  if (il) P.lastActive = tick;
+  const ox = P.x, oz = P.z;
+  if (P.liftT > 0) {
+    const up = P.liftT > T.UPD_FALL_T;
+    P.y += up ? 0.6 : -0.15;
+    if (!up && P.y <= 0) { P.y = 0; P.liftT = 1; }
+    P.ground = false; P.vy = 0;
+    moveH(ix*0.04, iz*0.04);
+    if (--P.liftT <= 0) { P.ground = P.y <= 0; }
+  } else if (P.hookLeft > 0) {
+    const dx = P.hx-P.x, dz = P.hz-P.z, l = Math.hypot(dx,dz);
+    if (l < 0.6) P.hookLeft = 0; else { const s = Math.min(l, 0.7); moveH(dx/l*s, dz/l*s); P.hookLeft--; }
+  } else {
+    moveH(ix*sp, iz*sp);
+    if (keys.Space && P.ground) { P.vy = 0.42; P.ground = false; }
+    if (!P.ground) { P.vy = (P.vy - 0.08) * 0.98; P.y += P.vy; if (P.y <= 0) { P.y = 0; P.vy = 0; P.ground = true; } }
+  }
+  if (P.kbLeft > 0) { moveH(P.kbx, P.kbz); P.kbLeft--; }
+  P.vx = P.x - ox; P.vz = P.z - oz;
+  // soup
+  if (pendingSoup) { pendingSoup = false;
+    if (P.soups > 0 && tick >= P.soupReady && !eating && P.hp < 20) { P.soups--; P.eatUntil = tick + T.SOUP_EAT; P.soupReady = tick + T.SOUP_CD; P.healAt = tick + T.SOUP_EAT; log(`Soup (${P.soups} left).`); }
+  }
+  if (P.healAt && tick >= P.healAt) { P.hp = Math.min(20, P.hp + T.SOUP_HEAL); P.healAt = 0; }
+  // hook
+  if (pendingHook) { pendingHook = false;
+    const inhale = K.state === "WIND" && K.act === A.INHALE;
+    if (!inhale && tick >= P.hookReady) {
+      let dx = mouse.x - P.x, dz = mouse.z - P.z; const l = Math.hypot(dx,dz) || 1;
+      const len = Math.min(7, l); P.hx = P.x + dx/l*len; P.hz = P.z + dz/l*len;
+      if (Math.hypot(P.hx,P.hz) <= T.DECK_R && !inPillar(P.hx, P.hz, 0.3)) { P.hookLeft = 12; P.hookReady = tick + T.HOOK_CD; P.lastActive = tick; }
+    }
+  }
+  // swing
+  if (pendingSwing) { pendingSwing = false;
+    P.lastSwing = tick; P.swingAnim = 5; P.lastActive = tick;
+    if (K.state === "WIND" && K.act === A.INHALE && K.windLen - K.timer > T.INH_PARRY && !K.forfeit) { K.forfeit = true; log("Swung too early: parry forfeited for this Inhale."); }
+    if (tick >= P.shield && !eating && tick - P.lastCounted >= T.GATE) {
+      // reach: eye to the nearest point of Wick's cylinder
+      const hd = Math.max(0, d2(P.x,P.z,K.x,K.z) - T.WR), eye = P.y + 1.62;
+      const vy = eye < K.y ? K.y - eye : eye > K.y + T.WH ? eye - (K.y + T.WH) : 0;
+      if (Math.hypot(hd, vy) <= T.REACH) { P.lastCounted = tick; hitWick(); }
+    }
+  }
+  if (Math.hypot(P.x, P.z) > T.DECK_R + 0.5 && P.hookLeft <= 0) voidReturn();
+  if (P.swingAnim > 0) P.swingAnim--;
+}
+
+// ---------- loop ----------
+function step() {
+  if (!running || paused || ended) return;
+  tick++;
+  playerUpdate();
+  if (!ended) wickUpdate();
+  if (ended) onEnd();
+}
+function onEnd() {
+  const st = document.getElementById("status");
+  if (ended === "win") st.innerHTML = `<b style="color:#4ade80">VICTORY</b> in ${(tick/20/60).toFixed(2)} min with ${P.hp} HP left. Stuns ${K.stuns} (parries ${K.parries}, bells ${K.bells}). <br>Press Enter to fight again.`;
+  else st.innerHTML = `<b style="color:#f87171">DEFEATED</b>. Wick at ${Math.round(100*K.hp/K.maxhp)}%. Press Enter to retry from phase ${checkpoint}${checkpoint===2?' (R = from phase 1)':''}.`;
+}
+
+// ---------- render ----------
+const cv = document.getElementById("cv"), g = cv.getContext("2d");
+const S = 22, CX = cv.width/2, CY = cv.height/2;
+const sx = x => CX + x*S, sz = z => CY + z*S;
+function render() {
+  g.clearRect(0,0,cv.width,cv.height);
+  // void stars
+  g.fillStyle = "#05070b"; g.fillRect(0,0,cv.width,cv.height);
+  // deck
+  g.beginPath(); g.arc(CX, CY, T.DECK_R*S, 0, 7); g.fillStyle = "#3b2f25"; g.fill();
+  g.lineWidth = 3; g.strokeStyle = "#6b5643"; g.stroke();
+  // deck planks
+  g.strokeStyle = "#45372b"; g.lineWidth = 1;
+  for (let i = -16; i <= 16; i += 2) { const h = Math.sqrt(Math.max(0, 256 - i*i)); g.beginPath(); g.moveTo(sx(i), sz(-h)); g.lineTo(sx(i), sz(h)); g.stroke(); }
+  // lip gaps
+  g.fillStyle = "#05070b"; for (const [gx,gz] of GAPS) { g.beginPath(); g.arc(sx(gx), sz(gz), S*0.9, 0, 7); g.fill(); }
+  // landings
+  g.strokeStyle = "#8b949e55"; for (const [lx,lz] of LANDINGS) { g.strokeRect(sx(lx)-S*0.6, sz(lz)-S*0.6, S*1.2, S*1.2); }
+  // scorch safe zone marker (faint always)
+  g.beginPath(); g.arc(CX, CY, T.SCORCH_SAFE*S, 0, 7); g.strokeStyle = "#ffffff10"; g.stroke();
+  if (!K) { drawText("Press Enter to start", CX, CY); return; }
+  // telegraphs
+  if (K.state === "WIND" || (K.state === "RESOLVE" && K.act === A.GALE)) {
+    const prog = K.state === "WIND" ? K.timer / K.windLen : 1;
+    const a = 0.15 + 0.5 * prog;
+    if (K.act === A.GALE) {
+      g.save(); g.translate(sx(K.x), sz(K.z)); g.rotate(Math.atan2(K.dirz, K.dirx));
+      g.fillStyle = K.state === "RESOLVE" ? "rgba(147,197,253,0.8)" : `rgba(147,197,253,${a})`;
+      g.fillRect(0, -T.GALE_HALF*S, T.GALE_LEN*S, 2*T.GALE_HALF*S);
+      g.restore();
+    } else if (K.act === A.UPDRAFT) {
+      g.beginPath(); g.arc(sx(K.px), sz(K.pz), T.UPD_R*S, 0, 7); g.fillStyle = `rgba(110,231,183,${a})`; g.fill();
+      g.strokeStyle = "#6ee7b7"; g.lineWidth = 2; g.stroke();
+    } else if (K.act === A.DIVE) {
+      g.beginPath(); g.arc(sx(P.x), sz(P.z), T.DIVE_R*S, 0, 7); g.strokeStyle = `rgba(248,113,113,${0.4+0.6*prog})`; g.lineWidth = 3; g.setLineDash([6,4]); g.stroke(); g.setLineDash([]);
+      g.beginPath(); g.moveTo(sx(K.x), sz(K.z)); g.lineTo(sx(P.x), sz(P.z)); g.strokeStyle = "rgba(248,113,113,0.25)"; g.lineWidth = 1; g.stroke();
+    } else if (K.act === A.SCORCH) {
+      g.save(); g.beginPath(); g.arc(CX, CY, T.DECK_R*S, 0, 7); g.arc(CX, CY, T.SCORCH_SAFE*S, 0, 7, true);
+      g.fillStyle = `rgba(251,146,60,${K.timer > T.SCORCH_GLIDE ? 0.15 + 0.45*prog : 0.1})`; g.fill("evenodd"); g.restore();
+      g.beginPath(); g.arc(CX, CY, T.SCORCH_SAFE*S, 0, 7); g.strokeStyle = "#fde68a"; g.lineWidth = 2; g.stroke();
+    } else if (K.act === A.INHALE) {
+      const late = K.windLen - K.timer <= T.INH_PARRY;
+      g.beginPath(); g.arc(sx(K.x), sz(K.z), (3 + 10*(1-prog))*S, 0, 7); g.strokeStyle = late ? "#facc15" : "#a78bfa"; g.lineWidth = late ? 4 : 2; g.stroke();
+      if (rayClear(K.x, K.y+1.5, K.z, P.x, P.y+0.9, P.z)) { g.beginPath(); g.moveTo(sx(K.x), sz(K.z)); g.lineTo(sx(P.x), sz(P.z)); g.strokeStyle = "rgba(167,139,250,0.5)"; g.stroke(); }
+    }
+  }
+  if (K.state === "RESOLVE" && K.act === A.DIVE) { g.beginPath(); g.arc(sx(K.px), sz(K.pz), T.DIVE_R*S, 0, 7); g.fillStyle = "rgba(248,113,113,0.35)"; g.fill(); }
+  // pillars
+  for (let q = 0; q < 4; q++) {
+    const [cx,cz] = PILLARS[q];
+    g.fillStyle = "#57534e"; g.fillRect(sx(cx-1), sz(cz-1), 2*S, 2*S);
+    g.strokeStyle = (K.bellUsed >> q & 1) ? "#44403c" : "#fbbf24"; g.lineWidth = 2; g.strokeRect(sx(cx-1), sz(cz-1), 2*S, 2*S);
+    g.fillStyle = (K.bellUsed >> q & 1) ? "#44403c" : "#fbbf24"; g.beginPath(); g.arc(sx(cx), sz(cz), 4, 0, 7); g.fill();
+  }
+  // wick shadow + body (size by height)
+  g.beginPath(); g.ellipse(sx(K.x), sz(K.z), T.WR*S, T.WR*S*0.6, 0, 0, 7); g.fillStyle = "#0008"; g.fill();
+  const lift = K.y * 4;
+  let col = "#c084fc";
+  if (K.state === "OPEN" || K.state === "SINK") col = "#facc15";
+  if (K.state === "STUN") col = "#f87171";
+  if (K.state === "TRANSITION") col = "#ffffff";
+  g.beginPath(); g.arc(sx(K.x), sz(K.z) - lift, T.WR*S*1.3, 0, 7); g.fillStyle = col; g.fill();
+  g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
+  // wick flame eye
+  g.beginPath(); g.arc(sx(K.x), sz(K.z) - lift - 3, 4, 0, 7); g.fillStyle = "#fff"; g.fill();
+  if ((K.state === "OPEN" || K.state === "STUN") && K.hitsLeft > 0) drawText(`${K.hitsLeft} hit${K.hitsLeft>1?"s":""}`, sx(K.x), sz(K.z) - lift - 24, "#fff");
+  if (K.state === "WIND") drawText(ANAME[K.act] + (K.forfeit ? " (parry lost)" : ""), sx(K.x), sz(K.z) - lift - 24, "#fde68a");
+  // player
+  if (P.alive) {
+    const pl = P.y * 4;
+    g.beginPath(); g.ellipse(sx(P.x), sz(P.z), 0.3*S, 0.2*S, 0, 0, 7); g.fillStyle = "#0008"; g.fill();
+    g.beginPath(); g.arc(sx(P.x), sz(P.z) - pl, 0.45*S, 0, 7);
+    g.fillStyle = tick < P.shield ? "#93c5fd" : hurtFlash > 0 ? "#ef4444" : "#4ade80"; g.fill(); g.strokeStyle = "#000"; g.stroke();
+    // reach ring
+    g.beginPath(); g.arc(sx(P.x), sz(P.z), (T.REACH + T.WR)*S, 0, 7); g.strokeStyle = "#ffffff12"; g.stroke();
+    // swing arc
+    if (P.swingAnim > 0) { const ang = Math.atan2(mouse.z-P.z, mouse.x-P.x); g.beginPath(); g.arc(sx(P.x), sz(P.z)-pl, 2*S, ang-0.7, ang+0.7); g.strokeStyle = "#fff"; g.lineWidth = 3; g.stroke(); g.lineWidth = 1; }
+    // swing readiness pie
+    const ready = clamp((tick - P.lastCounted) / T.GATE, 0, 1);
+    g.beginPath(); g.moveTo(sx(P.x), sz(P.z)-pl-18); g.arc(sx(P.x), sz(P.z)-pl-18, 5, -1.57, -1.57 + 6.283*ready); g.fillStyle = ready >= 1 ? "#fff" : "#888"; g.fill();
+    if (P.hookLeft > 0) { g.beginPath(); g.moveTo(sx(P.x), sz(P.z)); g.lineTo(sx(P.hx), sz(P.hz)); g.strokeStyle = "#e5e7eb"; g.stroke(); }
+  }
+  // flashes
+  for (const f of flashes) { drawText(f.kind === "hit" ? "-9" : f.kind === "crit" ? "-13!" : "clang", sx(f.x) + 18, sz(f.z) - 40 - (10-f.t)*3, f.kind === "clang" ? "#9ca3af" : f.kind === "crit" ? "#f87171" : "#facc15"); }
+  // mouse
+  g.beginPath(); g.arc(sx(mouse.x), sz(mouse.z), 4, 0, 7); g.strokeStyle = "#fff8"; g.stroke();
+  if (paused) drawText("PAUSED", CX, 30, "#fff");
+}
+function drawText(s, x, y, c) { g.font = "bold 13px system-ui"; g.textAlign = "center"; g.fillStyle = "#000"; g.fillText(s, x+1, y+1); g.fillStyle = c || "#fff"; g.fillText(s, x, y); }
+function hud() {
+  if (!K) return;
+  const p = Math.max(0, K.hp / K.maxhp);
+  document.getElementById("wkbar").style.width = (100*p) + "%";
+  document.getElementById("wkhp").textContent = `${Math.ceil(K.hp)} / ${K.maxhp} (${Math.round(100*p)}%), phase ${K.phase}, ${K.state.toLowerCase()}`;
+  document.getElementById("plbar").style.width = (100*P.hp/20) + "%";
+  document.getElementById("plhp").textContent = `${P.hp} / 20 HP · soups ${P.soups}${tick < P.soupReady ? ` (cd ${Math.ceil((P.soupReady-tick)/20)}s)` : ""} · hook ${tick >= P.hookReady ? "ready" : Math.ceil((P.hookReady-tick)/20)+"s"} · ${(tick/20/60).toFixed(2)} min`;
+  if (!ended) document.getElementById("status").innerHTML =
+    K.state === "OPEN" ? `<b style="color:#facc15">OPENING</b>: hit now (${K.timer} t left)` :
+    K.state === "STUN" ? `<b style="color:#f87171">STUNNED</b>: ${K.hitsLeft} heavy hits (${K.timer} t)` :
+    K.state === "WIND" ? `Incoming <b>${ANAME[K.act]}</b> (${K.windLen - K.timer} t)` + (K.act === A.INHALE ? (K.windLen - K.timer <= T.INH_PARRY ? ` <b style="color:#facc15">PARRY NOW</b>` : " wait for the drop…") : "") :
+    K.state === "TRANSITION" ? "Phase change…" : "";
+}
+let acc = 0, last = performance.now();
+function frame(now) {
+  acc += Math.min(250, now - last); last = now;
+  while (acc >= 50) { step(); acc -= 50; if (hurtFlash > 0) hurtFlash--; flashes = flashes.filter(f => --f.t > 0); }
+  render(); hud();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- input ----------
+addEventListener("keydown", e => {
+  if (["Space","ArrowUp","ArrowDown"].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (e.code === "KeyE") pendingHook = true;
+  if (e.code === "KeyF") pendingSoup = true;
+  if (e.code === "KeyP" && running) paused = !paused;
+  if (e.code === "Enter") { if (ended === "dead") startFight(checkpoint); else startFight(1); }
+  if (e.code === "KeyR" && ended) startFight(1);
+});
+addEventListener("keyup", e => { keys[e.code] = false; });
+addEventListener("blur", () => { keys = {}; });
+cv.addEventListener("mousemove", e => { const r = cv.getBoundingClientRect(); mouse.x = (e.clientX - r.left - CX) / S; mouse.z = (e.clientY - r.top - CY) / S; });
+cv.addEventListener("mousedown", e => { e.preventDefault(); if (running && !paused && !ended) pendingSwing = true; });
+cv.addEventListener("contextmenu", e => e.preventDefault());
+document.getElementById("start").onclick = () => { startFight(1); cv.focus(); };
+document.getElementById("pause").onclick = () => { if (running) paused = !paused; };
+document.getElementById("mode").onchange = () => { document.activeElement.blur(); };
+render();
+</script>
+</body>
+</html>
