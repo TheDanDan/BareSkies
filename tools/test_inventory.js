@@ -109,6 +109,10 @@ async function run () {
   bot.chat('/gamemode creative')
   await gm
   assert.equal(bot.game.gameMode, 'creative')
+  if (menu.items[44].itemId === id('book')) {
+    await click(44)
+    await click(42)
+  }
   for (let i = 0; i < 4; ++i) {
     const name = 'iron_' + ['helmet', 'chestplate', 'leggings', 'boots'][i]
     set(36, name)
@@ -138,6 +142,23 @@ async function run () {
     assert.equal((await opened)[0].inventoryType, type)
     await contents
     await exercise(win, hot, first)
+    if (win === 3) {
+      step = 'smelt iron and collect exactly once'
+      set(36, 'raw_iron')
+      set(37, 'coal')
+      await click(hot, 0, 1)
+      await click(hot + 1, 0, 1)
+      for (let i = 0; i < 150 && !count(2); ++i) await new Promise(resolve => setTimeout(resolve, 100))
+      assert.equal(menu.items[2].itemId, id('iron_ingot'))
+      assert.equal(count(2), 1)
+      assert.equal(count(0) + count(1), 0)
+      await click(2, 0, 1)
+      await click(2, 0, 1)
+      assert.equal(menu.items[hot + 8].itemId, id('iron_ingot'))
+      assert.equal(count(hot + 8), 1)
+      assert.equal(count(2), 0)
+      console.log('PASS furnace conversion and repeated output click')
+    }
     const closed = once(client, 'window_items')
     bot.closeWindow(bot.currentWindow)
     await closed

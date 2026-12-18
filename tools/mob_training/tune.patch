@@ -1,0 +1,146 @@
+--- a/build.sh
++++ b/build.sh
+@@ -4,5 +4,5 @@
+ cd "$(dirname "$0")"
+ mkdir -p out
+ CC=${CC:-gcc}
+-$CC -O2 -march=native -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -o out/bs src/train.c src/sim.c src/bots.c src/arena.c src/ai.c -Isrc -lm -pthread
++$CC -O2 -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -o out/bs src/train.c src/sim.c src/bots.c src/arena.c src/ai.c -Isrc -lm -pthread
+ echo built out/bs
+--- a/src/sim.c
++++ b/src/sim.c
+@@ -457,6 +457,7 @@
+     switch (m->state) {
+     case MS_TELL: {
+         m->wind_done++;
++        if (t && (m->atk == A_SHOVE || m->atk == A_LUNGE || m->atk == A_GORE)) mob_steer(w, m, t->b.x, t->b.z, 0.22f);
+         if (t && ((m->atk == A_SHOVE && m->wind_done <= DH_SHOVE_LOCK) || (m->atk == A_CHARGE && m->wind_done <= BO_CHARGE_LOCK) ||
+                   m->atk == A_GAFF || m->atk == A_VOLLEY)) {
+             float dx = t->b.x - m->b.x, dz = t->b.z - m->b.z; norm2(&dx, &dz);
+--- a/src/sim.h
++++ b/src/sim.h
+@@ -13,7 +13,7 @@
+ #define GOFF 24
+ #define MAXP 4
+ #define MAXM 8
+-#define MAXPROJ 12
++#define MAXPROJ 5
+ #define TGT_WICK 100   // swing targets: mob index, TGT_WICK, TGT_AIR (whiff), -1 none
+ #define TGT_AIR 99
+ enum { EDIT_NONE, EDIT_PILLAR, EDIT_DIG, EDIT_BOX, EDIT_WALL };
+--- a/src/mob_tune.h
++++ b/src/mob_tune.h
+@@ -15,7 +15,7 @@
+ #define T_STAGGER_IMMUNE    60   // hits neither stun nor cancel
+ #define T_STALL_HOME        60   // no attack, no 1-block gain: walk home
+ #define T_STALL_DESPAWN     200
+-#define MAX_TOKENS          2    // mobs winding up against one player at once
++#define MAX_TOKENS          3    // mobs winding up against one player at once
+ #define MAX_HUNTERS         3    // mobs targeting one player
+ #define DMG_WOOD 3
+ #define DMG_STONE 4
+@@ -24,13 +24,13 @@
+ #define REGEN_TICKS         80   // outside fights only (no regen in Wick phases 1-2)
+
+ // ---------- Deckhand (husk) ----------
+-#define DH_HP 16
+-#define DH_SPEED 3.0f
++#define DH_HP 32
++#define DH_SPEED 4.5f
+ #define DH_AGGRO 16
+-#define DH_SHOVE_TRIGGER 2.2f
++#define DH_SHOVE_TRIGGER 3.2f
+ #define DH_SHOVE_WIND 14
+ #define DH_SHOVE_LOCK 10     // facing locks at t 10
+-#define DH_SHOVE_RANGE 2.6f  // 90 degree cone
++#define DH_SHOVE_RANGE 3.2f  // 90 degree cone
+ #define DH_SHOVE_DMG 4
+ #define DH_SHOVE_KB 4.0f
+ #define DH_SHOVE_REC 20
+@@ -43,20 +43,20 @@
+ #define DH_GAFF_PULL 3.0f
+ #define DH_GAFF_REC 30
+ #define DH_GAFF_CD 80
+-#define DH_PLAYER_KB 2.5f    // knockback a player's hit gives it
++#define DH_PLAYER_KB 0.8f    // knockback a player's hit gives it
+
+ // ---------- Caulker (creaking) ----------
+-#define CK_HP 24
++#define CK_HP 48
+ #define CK_SPEED 4.5f
+ #define CK_AGGRO 20
+ #define CK_WATCH_RANGE 24
+ #define CK_WATCH_COS 0.6428f // +-50 degrees
+ #define CK_WATCH_EVERY 4
+ #define CK_GRACE 40
+-#define CK_LUNGE_TRIGGER 3.0f
++#define CK_LUNGE_TRIGGER 3.5f
+ #define CK_LUNGE_WIND 16
+-#define CK_LUNGE_DMG 7
+-#define CK_LUNGE_RANGE 2.6f  // 120 degree cone
++#define CK_LUNGE_DMG 10
++#define CK_LUNGE_RANGE 3.4f  // 120 degree cone
+ #define CK_LUNGE_CD 60
+ #define CK_OPEN_MISS 40
+ #define CK_OPEN_STAGGER 60   // 80 with Blade
+@@ -66,31 +66,31 @@
+ #define CK_PRESSURE_ADV 40
+
+ // ---------- Bolter (hoglin) ----------
+-#define BO_HP 30
++#define BO_HP 60
+ #define BO_SPEED 3.5f
+ #define BO_AGGRO 18
+ #define BO_CHARGE_MIN 4.0f
+ #define BO_CHARGE_MAX 14.0f
+ #define BO_CHARGE_WIND 20
+ #define BO_CHARGE_LOCK 14
+-#define BO_CHARGE_SPEED 0.5f // blocks per tick, up to 28 t
+-#define BO_CHARGE_TICKS 28
++#define BO_CHARGE_SPEED 0.625f // blocks per tick, up to 22 t
++#define BO_CHARGE_TICKS 22
+ #define BO_CHARGE_WIDTH 1.4f
+-#define BO_CHARGE_DMG 7
++#define BO_CHARGE_DMG 10
+ #define BO_CHARGE_KB 5.0f
+ #define BO_SELF_STUN 60
+ #define BO_CHARGE_REC 30
+-#define BO_CHARGE_CD 60
+-#define BO_GORE_RANGE 2.0f
++#define BO_CHARGE_CD 50
++#define BO_GORE_RANGE 3.3f
+ #define BO_GORE_WIND 16
+-#define BO_GORE_DMG 4
++#define BO_GORE_DMG 8
+ #define BO_GORE_KB 2.0f
+ #define BO_GORE_REC 15
+ #define BO_GORE_CD 50
+-#define BO_PLAYER_KB 1.2f
++#define BO_PLAYER_KB 0.5f
+
+ // ---------- Stoker (blaze) ----------
+-#define ST_HP 20
++#define ST_HP 40
+ #define ST_SPEED 2.5f
+ #define ST_AGGRO 18
+ #define ST_HOVER 2.0f
+@@ -98,15 +98,15 @@
+ #define ST_VOLLEY_MAX 16.0f
+ #define ST_VOLLEY_WIND 20
+ #define ST_VOLLEY_GAP 8
+-#define ST_BOLT_SPEED 0.6f   // 12 blocks/s
++#define ST_BOLT_SPEED 1.05f   // 21 blocks/s
+ #define ST_BOLT_LIFE 28
+-#define ST_BOLT_DMG 3
++#define ST_BOLT_DMG 8
+ #define ST_DEAD_ZONE 4.0f
+-#define ST_VENT 50
++#define ST_VENT 36
+ #define ST_PUFF_NEAR 4.0f
+ #define ST_PUFF_NEED 50      // of the last 80 t
+ #define ST_PUFF_WIND 16
+-#define ST_PUFF_DMG 3
++#define ST_PUFF_DMG 8
+ #define ST_PUFF_HOP 6.0f
+ #define ST_PUFF_REC 20
+ #define ST_PUFF_CD 100

@@ -1,3 +1,4 @@
+#define COMBAT_FIXTURE
 // PC-only server for tools/test_combat.js: the real server with a training
 // encounter standing in for the mob and Wick streams. Never in the firmware.
 // Above spawn at y 230: a Deckhand dummy that shoves, a Wick, a Stoker that

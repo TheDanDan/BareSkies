@@ -1451,7 +1451,9 @@ void server_tick(void) {
     smelting_tick();
     storage_tick();
     story_tick();
+#ifndef COMBAT_FIXTURE
     travel_tick();
+#endif
 #ifdef BARESKIES_TEST_COMMANDS
     perf.measuring = true;
     uint32_t mark = net_micros();
@@ -1463,11 +1465,15 @@ void server_tick(void) {
 #ifdef BARESKIES_TEST_COMMANDS
     mark = measure_step(mark, &perf.combat);
 #endif
+#ifndef COMBAT_FIXTURE
     mobs_tick();
+#endif
 #ifdef BARESKIES_TEST_COMMANDS
     mark = measure_step(mark, &perf.mobs);
 #endif
+#ifndef COMBAT_FIXTURE
     wick_tick();
+#endif
 #ifdef BARESKIES_TEST_COMMANDS
     mark = measure_step(mark, &perf.wick);
 #endif

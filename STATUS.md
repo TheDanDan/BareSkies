@@ -11,7 +11,7 @@ Shared contract b87ed75 passed 8/8, Pico 106372/94452 B. All workers started fro
 | Inventory | Codex | t3/inventory-click-modes | merged 65acdba | combined 107668/94500 B, delta 3832/48, 8 suites passed | 8/1 |
 | Recipes | Sonnet | t3/recipes-smelting-stream | merged 7ba9f90 | 110524/94500 B, delta 2856/0, 9 suites and recipe bot passed | 14/2 incl stations |
 | Combat | Opus | t3/combat-stream | merged 54cd0be | 118660/95416 B, delta 6512/816, 11 suites and combat demo bot passed | 16/6 |
-| Ordinary mobs | Codex | t3/ordinary-mob-engine | ready 3aa42a6 | mobs.inc, inference and retraining | 20/3 |
+| Ordinary mobs | Codex | t3/ordinary-mob-engine | merged 3aa42a6 | 137604/97788 B, delta 18944/2372, 12 suites passed | 20/3 |
 | Wick | Codex | t3/wick-boss-stream | ready ee93017 | wick.inc including stair, deck, Lullaby and Catch | 12/2 |
 | Story | Opus | t3/story-progression | ready 84acdc7 | story.inc, outcrops, ritual, trials, ending | 7/1 |
 | Travel | Codex | t3/implement-travel-stream | ready 50f4aa1 | travel.inc, Hook, Breath, charms, soup | 3/0.5 |

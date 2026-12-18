@@ -1,3 +1,4 @@
+#define COMBAT_FIXTURE
 // Combat stream: melee, damage to players and entity sync, driven through the
 // transport callbacks. A mirror per connection decodes what each client would
 // believe, so movement, visibility and bandwidth are checked from the wire.
@@ -221,10 +222,10 @@ static void place(int c, double x, double y, double z) {
 }
 
 // ---------------- encounter mocks ----------------
-static int mob_calls, mob_damage, mob_c, wick_calls, wick_damage;
+static int mob_calls, demo_mob_damage, mob_c, wick_calls, wick_damage;
 static bool mob_counted = true, mob_kill_inside = true, wick_on;
 static bool mock_mob_hit(int slot, int c, int damage) {
-    ++mob_calls; mob_damage = damage; mob_c = c;
+    ++mob_calls; demo_mob_damage = damage; mob_c = c;
     if (!mob_counted) return false;
     entity_t *e = &entities[slot];
     if (damage >= e->hp) {
@@ -376,7 +377,7 @@ static void melee(void) {
     int32_t deck = entities[1].eid;
     // Bare hand, then the 12-tick gate, then an iron sword.
     attack(0, deck);
-    CHECK(mob_calls == 1 && mob_damage == 1 && mob_c == 0);
+    CHECK(mob_calls == 1 && demo_mob_damage == 1 && mob_c == 0);
     CHECK(mir[0].last_damage_eid == deck && mir[0].last_damage_type == DAMAGE_PLAYER_ATTACK &&
           mir[0].last_damage_cause == s_conn[0].eid + 1 && s_conn[0].swung_at == s_tick);
     s_conn[0].inv.s[INV_HOTBAR] = (stack_t){I_IRON_SWORD, 1};
@@ -384,7 +385,7 @@ static void melee(void) {
     tick(10); attack(0, deck);
     CHECK(mob_calls == 1);
     tick(1); attack(0, deck);
-    CHECK(mob_calls == 2 && mob_damage == 6);
+    CHECK(mob_calls == 2 && demo_mob_damage == 6);
     // Uncounted attempts don't spend the gate.
     mob_counted = false;
     tick(12); attack(0, deck);
@@ -424,7 +425,7 @@ static void melee(void) {
     tick(12);
     s_conn[0].life.grounded = false; s_conn[0].life.peak = SY + 1;
     attack(0, deck);
-    CHECK(mob_calls == 8 && mob_damage == 9 && mir[0].crit_eid == deck);
+    CHECK(mob_calls == 8 && demo_mob_damage == 9 && mir[0].crit_eid == deck);
     entity_spawn(0, ENT_WICK, fpb(sx - 2), SY * FP, fpb(sz + 0.5), 720);
     tick(2); tick(12);
     attack(0, entities[0].eid);
