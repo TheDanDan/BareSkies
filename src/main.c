@@ -41,6 +41,7 @@ int main(int argc, char **argv) {
             next += MS_PER_TICK;
             if ((int32_t)(now - next) > 1000) next = now;   // don't spiral after a stall
         } else {
+            server_idle();
             net_sleep_ms(1);
         }
     }

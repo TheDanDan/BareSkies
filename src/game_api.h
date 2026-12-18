@@ -47,3 +47,8 @@ static void furnace_sync(int c);
 static void records_tick(void);
 static void records_join(int c);
 static void records_leave(int c);
+static void records_init(void);
+static bool records_admit(const char *name);  // a record exists or can be taken
+static void records_snapshot(void);           // online players into their records
+static void records_use(int c, int hand);     // start eating the held food
+static void records_feed(int c, int points);  // e.g. Soup

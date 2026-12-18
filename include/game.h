@@ -30,11 +30,14 @@ typedef struct {
 } story_t;
 enum { G_PICK=1, G_HOOK=2, G_LONG=4, G_GUST=8, G_ANCHOR=16, G_BELL=32, G_BLADE=64, G_SWORD=128 };
 typedef struct {
-    char name[17];
-    uint8_t health, food, streak, held;
-    uint32_t void_remaining;
-    int32_t x,y,z; // 1/256 block
+    char name[17]; // empty: unused record
+    uint8_t health, food, streak, held, safe_fall;
     stack_t slots[INV_STORE]; // player-owned only, never external contents
+    // From here on: changes all the time, so it alone never triggers a save.
+    uint16_t hunger; // moving ticks toward the next food point
+    uint16_t fall;   // 1/256 block already fallen, 0 on the ground
+    uint32_t void_remaining; // ms left of the void streak; frozen while offline
+    int32_t x,y,z; // 1/256 block
 } saved_player_t;
 typedef struct {
     story_t story;

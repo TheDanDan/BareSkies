@@ -1,6 +1,7 @@
 // BareSkies protocol core: connection state machine, play logic, multiplayer sync.
 // Transport-agnostic: see net.h. Rule: net_send() never calls back into the server,
 // so the shared packet buffer can't be clobbered mid-send.
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -89,7 +90,6 @@ typedef struct {
     bool     closing;
     uint8_t  state;
     int      rlen;
-    uint8_t  rbuf[RECV_BUF_SIZE];
 
     char     name[17];
     uint8_t  uuid[16];
@@ -114,6 +114,9 @@ typedef struct {
 
     bool sneaking;
     uint8_t food;
+    uint8_t record;              // 1 + index into g_game.players, 0 none
+    uint8_t eat, eat_slot;       // ticks left to finish eating, inventory index
+    uint16_t hunger;             // moving ticks toward the next food point
     uint32_t swung_at, active_at, damaged_at;
     inventory_t inv;
     station_t table; // the physical crafting table, while its menu is open
@@ -122,6 +125,7 @@ typedef struct {
         uint32_t start;
         uint16_t state, tool;   // state 0 means idle
     } dig;
+    uint8_t  rbuf[RECV_BUF_SIZE]; // last: fields past a big array cost code to reach
 } conn_t;
 
 static conn_t   s_conn[MAX_CONNS];
@@ -503,7 +507,7 @@ static void send_attributes(int c) {
 static void send_health(int c) {
     wbuf_t *w = pk(S_SET_HEALTH);
     wb_f32(w, s_conn[c].life.health);
-    wb_varint(w, 20);
+    wb_varint(w, s_conn[c].food);
     wb_f32(w, 5.0f);
     pk_send(c);
 }
@@ -562,6 +566,8 @@ static void join_world(int c) {
     send_attributes(c);
     send_health(c);
     send_inventory(c);
+    wb_varint(pk(S_SET_HELD), p->inv.held);
+    pk_send(c);
 
     w = pk(S_SPAWN_POSITION);
     wb_position(w, g_world.spawn_x, g_world.spawn_y, g_world.spawn_z);
@@ -586,7 +592,10 @@ static void join_world(int c) {
     stream_chunks(c, 9);
     if (p->closing) return;
 
+    life_t saved = p->life;          // a fall in progress survives a rejoin
     teleport(c, p->x, p->y, p->z, p->yaw, p->pitch);
+    p->life.peak = saved.peak;
+    p->life.grounded = saved.grounded;
 
     // Tab list: everyone (including self) to the new player; the new player to everyone else.
     int n = 0;
@@ -862,6 +871,20 @@ static void handle_command(int c, const char *cmd) {
         wb_i64(w, s_world_age + s_time_offset);
         wb_bool(w, true);
         pk_broadcast(-1);
+    } else if (!strcmp(cmd, "newworld confirm")) {
+        uint32_t seed = net_random32() | 1u;
+        LOG("[world] %s generated a new world (seed %lu)\n", p->name, (unsigned long)seed);
+        edits_clear();
+        world_init(seed);
+        // Nothing carries over: unlink everyone so no record is written back.
+        for (int i = 0; i < MAX_CONNS; i++) s_conn[i].record = 0;
+        memset(&g_game, 0, sizeof g_game);
+        persist_save();
+        for (int i = 0; i < MAX_CONNS; i++)
+            if (s_conn[i].used && s_conn[i].state == ST_PLAY) kick(i, "A new sky was created. Rejoin to explore it!");
+        return;
+    } else if (!strcmp(cmd, "newworld")) {
+        system_chat(c, "\u00a7cThis deletes the world and every build. Type /newworld confirm to do it.");
 #endif
     } else if (!strcmp(cmd, "perf")) {
         chunk_stats_t *s = &g_chunk_stats;
@@ -950,6 +973,8 @@ static bool hurt(int c, int amount, damage_source_t source) {
 static void respawn(int c) {
     conn_t *p = &s_conn[c];
     life_spawn(&p->life, g_world.spawn_y);
+    p->food = 20;
+    p->eat = 0;
     wbuf_t *w = pk(S_RESPAWN);
     write_spawn_info(w, p);
     wb_u8(w, 0);
@@ -1090,6 +1115,8 @@ static void handle_play(int c, int id, rbuf_t *r) {
             stack_t *s = inventory_hand(&p->inv, false);
             if (s->item != I_LOG) stack_take(s, status == 3 ? s->count : 1);
             send_inventory(c);
+        } else if (status == 5) {
+            p->eat = 0;                     // released the food early
         } else if (status == 6) {          // swap the held item with the offhand (F)
             stack_t *s = inventory_hand(&p->inv, false), *o = inventory_hand(&p->inv, true), held = *s;
             *s = *o;
@@ -1145,7 +1172,7 @@ static void handle_play(int c, int id, rbuf_t *r) {
         int hand = rb_varint(r), seq = rb_varint(r);
         rb_f32(r); rb_f32(r);
         if (!r->err && r->pos == r->len && (unsigned)hand < 2) {
-            game_use(c,hand,0,-1,0);
+            if (!game_use(c,hand,0,-1,0)) records_use(c,hand);
             ack_block(c,seq);
         }
         break;
@@ -1181,7 +1208,7 @@ static bool can_join(int c) {
         if (!strcmp(s_conn[i].name, s_conn[c].name)) return false;
         ++others;
     }
-    return others < MAX_PLAYERS;
+    return others < MAX_PLAYERS && records_admit(s_conn[c].name);
 }
 
 static void handle_packet(int c, int id, rbuf_t *r) {
@@ -1220,6 +1247,7 @@ static void handle_packet(int c, int id, rbuf_t *r) {
             rb_bytes(r, p->uuid, 16);
             if (r->err || !valid_name(name, n)) { kick(c, "Invalid player name"); break; }
             memcpy(p->name, name, n + 1);
+            if (!records_admit(p->name)) { kick(c, "This sky's crew list is full"); break; }
             if (!can_join(c)) { kick(c, "Server full or name in use"); break; }
             wb_varint(pk(S_LOGIN_COMPRESSION), COMPRESS_THRESHOLD);
             pk_send(c);
@@ -1391,10 +1419,19 @@ void server_init(void) {
     mobs_init();
     story_init();
     wick_init();
+    records_init();
     if (!loaded) persist_save();
     LOG("[BareSkies] world seed %lu: %d islands, spawn %ld %ld %ld\n",
         (unsigned long)g_world.seed, g_world.island_count,
         (long)g_world.spawn_x, (long)g_world.spawn_y, (long)g_world.spawn_z);
+}
+
+static uint32_t s_idle_tick;
+
+// Flash work runs between ticks, not inside one.
+void server_idle(void) {
+    s_idle_tick = s_tick;
+    if (!persist_prepare()) persist_poll(net_millis());
 }
 
 void server_tick(void) {
@@ -1405,7 +1442,7 @@ void server_tick(void) {
     s_tick++;
     s_world_age++;
     records_tick();
-    persist_poll(now);
+    if (s_tick - s_idle_tick > TICKS_PER_SECOND) persist_poll(now); // never idle: save anyway
     smelting_tick();
     storage_tick();
     story_tick();

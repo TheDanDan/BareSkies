@@ -20,6 +20,8 @@ bool persist_load(uint32_t *seed, uint8_t *phase) { (void)seed; (void)phase; ret
 bool persist_save(void) { return true; }
 void persist_poll(uint32_t now) {}
 void persist_mark_dirty(void) { ++dirty; }
+void persist_request(void) { persist_mark_dirty(); }
+bool persist_prepare(void) { return false; }
 bool persist_read_only(void) { return false; }
 
 bool net_send(int c, const void *data, int len) {

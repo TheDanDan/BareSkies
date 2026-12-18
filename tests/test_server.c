@@ -30,6 +30,8 @@ uint32_t net_random32(void) { return WORLD_SEED; }
 bool persist_save(void) { return true; }
 void persist_poll(uint32_t now) {}
 void persist_mark_dirty(void) {}
+void persist_request(void) {}
+bool persist_prepare(void) { return false; }
 bool persist_read_only(void) { return false; }
 
 bool net_send(int c, const void *data, int len) {
