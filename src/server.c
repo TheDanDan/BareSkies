@@ -1009,7 +1009,7 @@ static bool cushions_fall(uint16_t state) {
 // Highest non-air block of a column, or -1 over empty sky.
 static int column_ground(int32_t x, int32_t z) {
     for (int y = WORLD_MIN_Y + WORLD_HEIGHT - 1; y >= WORLD_MIN_Y; --y)
-        if (world_get_block(x, y, z) != B_AIR) return y;
+        if (!wick_protected(x,y,z) && world_get_block(x, y, z) != B_AIR) return y;
     return -1;
 }
 

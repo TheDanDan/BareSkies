@@ -12,7 +12,7 @@ Shared contract b87ed75 passed 8/8, Pico 106372/94452 B. All workers started fro
 | Recipes | Sonnet | t3/recipes-smelting-stream | merged 7ba9f90 | 110524/94500 B, delta 2856/0, 9 suites and recipe bot passed | 14/2 incl stations |
 | Combat | Opus | t3/combat-stream | merged 54cd0be | 118660/95416 B, delta 6512/816, 11 suites and combat demo bot passed | 16/6 |
 | Ordinary mobs | Codex | t3/ordinary-mob-engine | merged 3aa42a6 | 137604/97788 B, delta 18944/2372, 12 suites passed | 20/3 |
-| Wick | Codex | t3/wick-boss-stream | ready ee93017 | wick.inc including stair, deck, Lullaby and Catch | 12/2 |
+| Wick | Codex | t3/wick-boss-stream | merged ee93017 | 172956/99088 B, delta 12768/528 before weight sync, 15 suites passed | 12/2 |
 | Story | Opus | t3/story-progression | merged 84acdc7 | 160188/98560 B, delta 16648/488 (flash over estimate), 14 suites passed | 7/1 |
 | Travel | Codex | t3/implement-travel-stream | merged 50f4aa1 | 143540/98072 B, delta 5936/284, 13 suites, Lean, travel and mobs bots passed | 3/0.5 |
 | Saves | Sonnet | t3/implement-saves-stream | merged a80a767 | 112148/94600 B, delta 1624/100, 10 suites and records bot passed | 2/2.5 incl players |
