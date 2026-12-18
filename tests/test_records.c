@@ -362,6 +362,8 @@ static void food(void) {
     boot();
     join(0, "Alice");
     conn_t *p = &s_conn[0];
+    // Keep this hour-long hunger test free of damage from ambient spawns.
+    entities[0].kind = ENT_ALLAY;
     double x = p->x, y = p->y, z = p->z;
     for (int i = 0; i < 100; ++i) server_tick(); // standing still costs nothing
     int idle_hunger = p->hunger;

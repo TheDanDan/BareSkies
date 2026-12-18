@@ -46,7 +46,9 @@ static saved_player_t *records_slot(const char *name) {
         if (!strcmp(r->name, name)) return r;
         if (!r->name[0]) { unused = r; continue; }
         int k = 0;
-        while (k < INV_STORE && !r->slots[k].count) ++k;
+        // The Log is automatically reissued. It cannot permanently fill
+        // the crew list when a visitor leaves with no other possessions.
+        while (k < INV_STORE && (!r->slots[k].count || r->slots[k].item == I_LOG)) ++k;
         if (k == INV_STORE && !records_online(i + 1)) bare = r;
     }
     return unused ? unused : bare;

@@ -746,7 +746,7 @@ static void mine(int c, int action, int x, int y, int z) {
     random ^= random << 13;
     random ^= random >> 17;
     random ^= random << 5;
-    uint16_t drop = mining_drop(state, tool, random);
+    uint16_t drop = story_drop(state, mining_drop(state, tool, random));
     if (drop) {
         inventory_add(&p->inv, (stack_t){drop, 1});
         send_inventory(c);
@@ -1449,11 +1449,11 @@ void server_tick(void) {
     uint32_t now = net_millis();
     s_tick++;
     s_world_age++;
-    records_tick();
     if (s_tick - s_idle_tick > TICKS_PER_SECOND) persist_poll(now); // never idle: save anyway
     smelting_tick();
     storage_tick();
     story_tick();
+    records_tick();
 #ifndef COMBAT_FIXTURE
     travel_tick();
 #endif

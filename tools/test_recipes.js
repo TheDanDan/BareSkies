@@ -38,7 +38,8 @@ const id = name => {
 // The ids the firmware hand-writes must match the client's registry.
 function checkIds () {
   step = 'hand-written item ids'
-  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'recipes.inc'), 'utf8')
+  const sourceFile = path.join(__dirname, '..', 'src', 'recipes.inc')
+  const source = fs.readFileSync(fs.existsSync(sourceFile) ? sourceFile : 'src/recipes.inc', 'utf8')
   const ids = [...source.matchAll(/RI_([A-Z_]+)=(\d+)/g)]
   assert(ids.length >= 15)
   for (const [, name, value] of ids) assert.equal(+value, id(name.toLowerCase()), name)
@@ -65,7 +66,7 @@ const stack = (itemId, itemCount) => itemCount
   : { itemCount: 0 }
 const set = (slot, name, count = 1) =>
   client.write('set_creative_slot', { slot, item: stack(name ? id(name) : 0, name ? count : 0) })
-const clearHotbar = () => { for (let i = 0; i < 9; i++) set(36 + i) }
+const clearHotbar = () => { for (let i = 0; i < 8; i++) set(36 + i) }
 
 // Lay `cells` (grid index to item name) from hotbar slots into the open grid.
 async function lay (cells, hotbar) {
@@ -103,8 +104,8 @@ async function expect (size, hotbar, cells, name, count = 1) {
     assert.equal(result.itemId, id(name))
     assert.equal(result.itemCount, count)
     await click(0, 0, 1) // shift-craft: fills the hotbar from the right
-    assert.equal(window.items[hotbar + 8].itemId, id(name))
-    assert.equal(window.items[hotbar + 8].itemCount, count)
+    assert.equal(window.items[hotbar + 7].itemId, id(name))
+    assert.equal(window.items[hotbar + 7].itemCount, count)
     assert.equal(window.items[0].itemCount, 0)
   }
   await sweep(size)

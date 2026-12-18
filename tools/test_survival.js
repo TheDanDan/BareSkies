@@ -186,7 +186,7 @@ async function run () {
     assert.equal(window.items[0].itemCount, 4)
     await click(0, 0, 1)
     assert.equal(count(planks), before + 4)
-    assert.equal(window.items[44].itemId, planks) // shift-crafting fills from the right
+    assert.equal(window.items[window.items[44].itemId === id('book') ? 43 : 44].itemId, planks) // shift-crafting fills from the right
     assert.equal(window.items[1].itemCount, 0)
   }
   await harvest(base)

@@ -31,6 +31,7 @@ static void story_init(void);
 static void story_join(int c);
 static void story_tick(void);
 static void story_strike(int c, int x, int y, int z);
+static uint16_t story_drop(uint16_t state, uint16_t drop); // signature drops by island type
 static bool story_use(int c, int item, int x, int y, int z);
 static bool story_protected(int x, int y, int z);
 static bool story_trial(int c);
