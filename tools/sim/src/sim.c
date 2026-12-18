@@ -14,7 +14,8 @@ void cfg_default(Cfg *c) {
     r->caulker_invuln = r->stoker_puff = r->deckhand_gaff = r->mob_disengage = r->pressure_nostag = 1;
     Knobs *k = &c->k;
     k->wk_hp_base = WK_HP_BASE; k->wk_hp_per = WK_HP_PER; k->wk_idle_p1 = WK_IDLE_P1; k->wk_idle_p2 = WK_IDLE_P2;
-    k->wk_opening = WK_OPENING; k->soup_credits = WK_SOUP_CREDITS; k->weapon = DMG_IRON;
+    k->gust_fan = 100; k->gust_bag = 2; k->wk_idle_p3 = WK_IDLE_P3; k->hug_t = WK_HUG_T; k->gust_n = WK_GUST_N; k->group_extra = 1;
+    k->soup_credits = WK_SOUP_CREDITS; k->weapon = DMG_IRON; k->hook_cd = 240;
     k->fight_ticks_mobs = 150 * TPS; k->fight_ticks_wick = 15 * 60 * TPS;
     k->max_attempts = 1; k->reclimb_ticks = 60 * TPS;
 }
@@ -102,20 +103,21 @@ static int player_targetable(const World *w, const Player *p) {
     return p->present && p->alive && !p->creative && w->tick >= p->shield_until && w->tick >= p->inactive_until;
 }
 
-// Damage to a player. src < A_GALE: ordinary mob (i-frames 16 t). Wick attacks ignore i-frames.
+// Damage to a player. src < A_WK0: ordinary mob (i-frames 16 t, knockback gate). Wick attacks ignore both.
 // kb: swept knockback distance in blocks along (kx,kz).
 static int hurt_player(World *w, int pi, float dmg, int src, float kx, float kz, float kb) {
     Player *p = &w->p[pi];
     if (!p->present || !p->alive || p->creative) return 0;
-    int ordinary = src < A_GALE;
+    int ordinary = src < A_WK0;
     if (ordinary && w->tick < p->iframe_until) return 0;
     p->hp -= dmg;
     p->dmg_from[src] += dmg;
     if (ordinary) p->iframe_until = w->tick + T_PLAYER_IFRAMES;
-    if (kb > 0 && w->tick >= p->kb_gate_until) {
+    if (kb > 0 && (!ordinary || w->tick >= p->kb_gate_until)) {
         norm2(&kx, &kz);
-        p->kb_left = 10; p->kbx = kx * kb / 10; p->kbz = kz * kb / 10;
-        p->kb_gate_until = w->tick + T_KB_GATE;
+        int n = ordinary ? 10 : 6;   // Wick's wind: a sharper 6 t shove (Breeze-like)
+        p->kb_left = n; p->kbx = kx * kb / n; p->kbz = kz * kb / n;
+        if (ordinary) p->kb_gate_until = w->tick + T_KB_GATE;
     }
     if (p->hp <= 0) {
         p->hp = 0; p->alive = 0; p->deaths++; w->res.deaths++;
@@ -126,7 +128,7 @@ static int hurt_player(World *w, int pi, float dmg, int src, float kx, float kz,
 }
 
 static void check_telegraph(World *w, int start, int len, int done) {
-    if (len < 12 || w->tick - start < len || done < len) {
+    if (len < 3 || w->tick - start < len || done < len) {
         w->res.telegraph_violations++;
         fprintf(stderr, "TELEGRAPH VIOLATION len=%d elapsed=%d done=%d\n", len, w->tick - start, done);
         abort();
@@ -564,10 +566,12 @@ static void mob_update(World *w, int mi) {
     }
 }
 
+static void charge_update(World *w, Proj *pr);
 static void proj_update(World *w) {
     for (int k = 0; k < MAXPROJ; k++) {
         Proj *pr = &w->pr[k];
         if (!pr->alive) continue;
+        if (pr->kind == 1) { charge_update(w, pr); continue; }
         for (int sub = 0; sub < 2 && pr->alive; sub++) {
             pr->x += pr->vx / 2; pr->y += pr->vy / 2; pr->z += pr->vz / 2;
             if (!ray_clear(&w->ar, pr->x, pr->y, pr->z, pr->x, pr->y, pr->z) || col_top(&w->ar, pr->x, pr->z) > pr->y) { pr->alive = 0; break; }
@@ -586,27 +590,55 @@ static void proj_update(World *w) {
     }
 }
 
-// ======================= Wick =======================
+// ======================= Wick (v3: arena-chosen kit) =======================
 static uint32_t wrand(World *w) { uint32_t x = w->wrng; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return w->wrng = x ? x : 1; }
 
 static const float PILLAR_C[4][2] = {{-7, -7}, {7, -7}, {-7, 7}, {7, 7}};
 
-static int wick_wind_len(World *w, int act) {
-    int p2 = w->wk.phase >= 2;
+static int wk_p3(const World *w) { return w->wk.phase >= 3; }
+static int tell_of(const World *w, int base) { return wk_p3(w) ? (base * WK_P3_TELL + 50) / 100 : base; }
+static int rec_of(const World *w, int base) {
+    if (!wk_p3(w)) return base;
+    int v = (base * WK_P3_REC + 50) / 100;
+    return v < WK_P3_REC_MIN ? WK_P3_REC_MIN : v;
+}
+int wick_tell_len(const World *w, int act) {
     switch (act) {
-    case WA_GALE: return p2 ? WK_GALE_WIND_P2 : WK_GALE_WIND_P1;
-    case WA_UPDRAFT: return p2 ? WK_UPD_WIND_P2 : WK_UPD_WIND_P1;
-    case WA_DIVE: return p2 ? WK_DIVE_WIND_P2 : WK_DIVE_WIND_P1;
-    case WA_SCORCH: return WK_SCORCH_GLIDE + WK_SCORCH_TELL;
-    default: return WK_INH_WIND;
+    case WA_GUST: return tell_of(w, WK_GUST_TELL);
+    case WA_SHOVE: return tell_of(w, w->wk.chain_shove ? WK_SHOVE_CHAIN : WK_SHOVE_TELL);
+    case WA_LINE: return tell_of(w, WK_LINE_TELL);
+    case WA_RING: return tell_of(w, WK_RING_TELL);
+    case WA_RAM: return tell_of(w, WK_RAM_TELL);
+    case WA_UNDERTOW: return tell_of(w, WK_UND_TELL);
+    case WA_SKYFALL: return tell_of(w, WK_SKY_TELL);
+    default: return tell_of(w, WK_PIN_TELL);
     }
 }
-static int wick_atk_src(int act) { return A_GALE + act; }
+static int wick_rec_len(const World *w, int act) {
+    switch (act) {
+    case WA_GUST: return rec_of(w, WK_GUST_REC);
+    case WA_SHOVE: return rec_of(w, WK_SHOVE_REC);
+    case WA_LINE: return rec_of(w, WK_LINE_REC);
+    case WA_RING: return rec_of(w, WK_RING_REC);
+    case WA_UNDERTOW: return rec_of(w, WK_UND_REC);
+    case WA_PINWHEEL: return rec_of(w, WK_PIN_OPEN);
+    default: return 6;
+    }
+}
+int wick_pin_beat(const World *w) { return wk_p3(w) ? 7 : WK_PIN_BEAT; }
+float wick_sky_grow(const World *w) { return wk_p3(w) ? 1.0f / 1.5f : WK_SKY_GROW; }
+float wick_ram_speed(const World *w) { return wk_p3(w) ? WK_RAM_SPEED * 1.3f : WK_RAM_SPEED; }
+int wick_gust_gap(const World *w) { return wk_p3(w) ? 3 : WK_GUST_GAP; }
+static int wick_atk_src(int act) { return A_WK0 + act; }
+int wick_armored(const Wick *k) {
+    return (k->act == WA_RAM && (k->state == WS_WIND || k->state == WS_RESOLVE)) || (k->act == WA_SKYFALL && k->state == WS_WIND);
+}
+static int phase_has(const World *w, int act) { return act < WA_UNDERTOW || w->wk.phase >= 2; }
 
 static int wick_idle(World *w) {
-    int base = w->wk.phase >= 2 ? CFG.k.wk_idle_p2 : CFG.k.wk_idle_p1;
+    int base = w->wk.phase >= 3 ? CFG.k.wk_idle_p3 : w->wk.phase == 2 ? CFG.k.wk_idle_p2 : CFG.k.wk_idle_p1;
     int v = base * 100 / (100 + (w->wk.roster_n - 1) * CFG.k.idle_group_pct);
-    return v < 6 ? 6 : v;
+    return v < 1 ? 1 : v;
 }
 
 static int roster_alive(World *w) {
@@ -626,24 +658,37 @@ static int eligible(World *w, int i) {
     return 1;
 }
 
-// docs features (0..15) for an (action, target) pair
+// can action a be used against target ti right now (range gates; the scorer chooses among these)
+static int act_ok(World *w, int a, int ti) {
+    Wick *k = &w->wk; Player *t = &w->p[ti];
+    float d = dist2d(k->b.x, k->b.z, t->b.x, t->b.z);
+    switch (a) {
+    case WA_GUST: case WA_LINE: return 1;
+    case WA_SHOVE: return d <= WK_SHOVE_R + 1.0f;
+    case WA_RING: return d >= 2.0f && d <= WK_RING_OUT + 1.0f;
+    case WA_RAM: return d >= 3.0f && d <= WK_RAM_LEN + 2.0f;
+    case WA_UNDERTOW: return d <= WK_UND_R && ray_clear(&w->ar, k->b.x, k->b.y + 1.2f, k->b.z, t->b.x, torso(t), t->b.z);
+    case WA_SKYFALL: return d <= WK_SKY_R;
+    case WA_PINWHEEL: return d <= WK_PIN_R1 + 0.5f;
+    }
+    return 0;
+}
+
+// scorer features (0..15) for an (action, target) pair
 static void wick_feats(World *w, int act, int ti, int x[8]) {
     Wick *k = &w->wk; Player *t = &w->p[ti];
     float d = dist2d(k->b.x, k->b.z, t->b.x, t->b.z);
     x[0] = clampi((int)(d / 2), 0, 15);
-    float gd = 99;
-    for (int g = 0; g < 4; g++) {
-        float gx = g == 0 ? 16 : g == 1 ? -16 : 0, gz = g == 2 ? 16 : g == 3 ? -16 : 0;
-        float dd = dist2d(t->b.x, t->b.z, gx, gz); if (dd < gd) gd = dd;
-    }
-    x[1] = clampi(15 - (int)gd, 0, 15);
+    float r = sqrtf(t->b.x * t->b.x + t->b.z * t->b.z);
+    x[1] = clampi((int)((r - 8) * 2), 0, 15);                      // near the rim: knockback is lethal
     int near = 0;
     for (int j = 0; j < w->np; j++) if (j != ti && eligible(w, j) && dist2d(w->p[j].b.x, w->p[j].b.z, t->b.x, t->b.z) < 6) near++;
     x[2] = clampi(5 * near, 0, 15);
-    x[3] = ray_clear(&w->ar, k->b.x, k->b.y + 1.5f, k->b.z, t->b.x, torso(t), t->b.z) ? 0 : 15;
-    x[4] = clampi((w->tick - k->age[act]) / 20, 0, 15);
+    x[3] = ray_clear(&w->ar, k->b.x, k->b.y + 1.2f, k->b.z, t->b.x, torso(t), t->b.z) ? 0 : 15;
+    x[4] = clampi((w->tick - k->age[act]) / 10, 0, 15);
     x[5] = clampi((int)((20 - t->hp) * 15 / 20), 0, 15);
-    x[6] = (!t->b.ground && t->b.y > 0.1f) ? 15 : 0;
+    float sp = sqrtf(t->b.vx * t->b.vx + t->b.vz * t->b.vz);
+    x[6] = clampi((int)(sp * 50), 0, 15);                           // moving fast (0.28 sprint -> 14)
     int dmg = 0; for (int i = 0; i < 100; i++) dmg += k->dmg_ring[i];
     x[7] = clampi(dmg / 8, 0, 15);
 }
@@ -652,7 +697,7 @@ static void wick_score_damage(World *w, int dmg) { w->wk.dmg_ring[w->tick % 100]
 
 static void wick_glide_point(World *w) {
     Wick *k = &w->wk;
-    if (k->target < 0) { k->gx = 0; k->gz = 0; return; }
+    if (k->target < 0 || k->target >= w->np) { k->gx = 0; k->gz = 0; return; }
     Player *t = &w->p[k->target];
     const Policy *pol = w->pol[K_NKIND];
     int rot = wrand(w) & 7, best = -1; long bs = -1000000;
@@ -662,22 +707,25 @@ static void wick_glide_point(World *w) {
     for (int i = go; i < go + 8; i++) if (pol->w[i]) learned = 1;
     for (int c = 0; c < 8; c++) {
         int idx = (c + rot) & 7;
-        float th = idx * 0.7854f - 1.5708f;  // N first
+        float th = idx * 0.7854f - 1.5708f;
         float cx = t->b.x + cosf(th) * WK_GLIDE_DIST, cz = t->b.z + sinf(th) * WK_GLIDE_DIST;
         if (cx * cx + cz * cz > 13 * 13) continue;
         int okp = 1;
         for (int q = 0; q < 4; q++) {
             float ex = fmaxf(0, fabsf(cx - PILLAR_C[q][0]) - 1), ez = fmaxf(0, fabsf(cz - PILLAR_C[q][1]) - 1);
-            if (ex * ex + ez * ez < 9) okp = 0;
+            if (ex * ex + ez * ez < 4) okp = 0;
         }
         if (!okp) continue;
-        if (!ray_clear(&w->ar, cx, 4, cz, t->b.x, torso(t), t->b.z)) continue;
-        if (!learned) { bx = cx; bz = cz; best = c; break; }
-        // learned positioning: features 0..15
+        if (!ray_clear(&w->ar, cx, WK_HOVER + 1.2f, cz, t->b.x, torso(t), t->b.z)) continue;
+        if (!learned) {   // default: the legal point nearest to Wick
+            float dd = dist2d(cx, cz, k->b.x, k->b.z);
+            if (best < 0 || -dd * 100 > bs) { bs = (long)(-dd * 100); best = c; bx = cx; bz = cz; }
+            continue;
+        }
         int g[8];
         float tr = sqrtf(t->b.x * t->b.x + t->b.z * t->b.z) + 1e-6f;
         float ux = t->b.x - cx, uz = t->b.z - cz; norm2(&ux, &uz);
-        float out = (ux * t->b.x + uz * t->b.z) / tr;
+        float out = (ux * t->b.x + uz * t->b.z) / tr;   // Wick on the inside: pushes go outward
         float vx = t->b.vx, vz = t->b.vz, vl = sqrtf(vx * vx + vz * vz);
         float ahead = vl > 0.02f ? ((cx - t->b.x) * vx + (cz - t->b.z) * vz) / (vl * WK_GLIDE_DIST) : 0;
         float od = 99;
@@ -696,7 +744,7 @@ static void wick_glide_point(World *w) {
         for (int f = 0; f < 8; f++) s += (long)pol->w[go + f] * g[f];
         if (best < 0 || s > bs) { bs = s; best = c; bx = cx; bz = cz; }
     }
-    if (best < 0) {  // fallback: 6 toward centre
+    if (best < 0) {
         float ux = -t->b.x, uz = -t->b.z; norm2(&ux, &uz);
         bx = t->b.x + ux * WK_GLIDE_DIST; bz = t->b.z + uz * WK_GLIDE_DIST;
         float r = sqrtf(bx * bx + bz * bz); if (r > 13) { bx *= 13 / r; bz *= 13 / r; }
@@ -704,70 +752,83 @@ static void wick_glide_point(World *w) {
     k->gx = bx; k->gz = bz;
 }
 
-static void wick_refill_bag(World *w) { w->wk.bag = w->wk.phase >= 2 ? 0x1F : 0x07; }
+static void wick_refill_bag(World *w) {
+    Wick *k = &w->wk;
+    for (int a = 0; a < WA_N; a++) k->bag[a] = phase_has(w, a) ? 1 : 0;
+    k->bag[WA_GUST] = (uint8_t)(CFG.k.gust_bag ? CFG.k.gust_bag : 2);
+}
+static int bag_empty(const Wick *k) { for (int a = 0; a < WA_N; a++) if (k->bag[a]) return 0; return 1; }
+
+static void wick_set_rest(World *w, int st, int len, int bonus) {
+    Wick *k = &w->wk;
+    k->state = st; k->timer = len; k->bonus = bonus;
+}
 
 static void wick_start(World *w, int act, int ti) {
     Wick *k = &w->wk;
     k->act = act; k->target = ti; k->seq++;
     if (ti == k->last_target) k->same_target++; else { k->same_target = 1; k->last_target = ti; }
-    k->state = WS_WIND; k->wind_start = w->tick; k->wind_len = wick_wind_len(w, act); k->timer = 0;
-    k->hitmask = 0; k->age[act] = w->tick; k->uses[act]++;
+    k->state = WS_WIND; k->wind_start = w->tick; k->wind_len = wick_tell_len(w, act); k->timer = 0; k->bonus = 0;
+    k->hitmask = 0; k->hitbeat = 0; k->age[act] = w->tick; k->uses[act]++;
     w->res.uses[wick_atk_src(act)]++;
     Player *t = &w->p[ti];
     k->px = t->b.x; k->pz = t->b.z; k->py = t->b.y;
-    float dx = k->px - k->b.x, dz = k->pz - k->b.z; norm2(&dx, &dz);
+    float dx = k->px - k->b.x, dz = k->pz - k->b.z;
+    if (fabsf(dx) + fabsf(dz) < 1e-3f) { dx = -k->b.x; dz = -k->b.z; if (fabsf(dx) + fabsf(dz) < 1e-3f) dx = 1; }
+    norm2(&dx, &dz);
     k->dirx = dx; k->dirz = dz;
     k->nl = 1; k->lx[0] = k->px; k->lz[0] = k->pz; k->ldx[0] = dx; k->ldz[0] = dz;
-    if (CFG.k.group_extra && (act == WA_GALE || act == WA_UPDRAFT) && !k->forced) {
-        int want = CFG.k.group_extra >= 2 ? k->roster_n - 1 : k->roster_n / 2;
-        for (int i = 0; i < w->np && k->nl < 1 + want && k->nl < 3; i++) {
+    if (act == WA_LINE && CFG.k.group_extra && !k->forced) {   // groups: a line on every roster member
+        for (int i = 0; i < w->np && k->nl < MAXP; i++) {
             if (i == ti || !eligible(w, i)) continue;
             Player *o = &w->p[i];
             float ex = o->b.x - k->b.x, ez = o->b.z - k->b.z; norm2(&ex, &ez);
             k->lx[k->nl] = o->b.x; k->lz[k->nl] = o->b.z; k->ldx[k->nl] = ex; k->ldz[k->nl] = ez; k->nl++;
         }
     }
-    for (int i = 0; i < MAXP; i++) k->forfeit[i] = 0, w->p[i].lifted = 0, w->p[i].lift_hit = 0;
-    k->stuck = 0;
+    if (act == WA_GUST) {
+        int n = CFG.k.gust_n ? CFG.k.gust_n : WK_GUST_N;
+        if (CFG.k.group_extra) { int e = 0; for (int i = 0; i < w->np; i++) e += eligible(w, i); n += 2 * (e - 1 > 0 ? e - 1 : 0); }
+        k->shots_left = n; k->shot_next = 0; k->shot_rr = 0;
+    }
+    if (act == WA_PINWHEEL) k->pin_a = atan2f(k->dirz, k->dirx);   // on each beat an arm lines up with where the target stood
 }
 
+void wick_force(World *w, int act, int ti) { w->wk.chain_shove = 0; wick_start(w, act, ti); }
 static void wick_pick(World *w) {
     Wick *k = &w->wk;
     const Policy *pol = w->pol[K_NKIND];
-    // overrides first (judge_sol: one between ordinary picks; perch before hug)
     if (k->override_act >= 0 && !k->last_was_override) {
         int a = k->override_act, ti = k->override_tgt;
         k->override_act = -1; k->last_was_override = 1; k->overrides++;
-        if (k->bag & (1 << a)) k->bag &= ~(1 << a);
-        if (ti >= 0 && w->p[ti].alive && w->p[ti].roster) { wick_start(w, a, ti); k->forced = 1; return; }
+        if (k->bag[a]) k->bag[a]--;
+        if (ti >= 0 && w->p[ti].alive && w->p[ti].roster) { k->forced = 1; wick_start(w, a, ti); return; }
     }
     k->last_was_override = 0; k->forced = 0;
-    if (!k->bag) wick_refill_bag(w);
-    // eligible targets: active in last 160 t, not shielded; fallback all living
     int el[MAXP], ne = 0;
     for (int i = 0; i < w->np; i++) if (eligible(w, i) && w->tick - w->p[i].last_active <= WK_ELIGIBLE_T) el[ne++] = i;
     if (!ne) for (int i = 0; i < w->np; i++) if (eligible(w, i)) el[ne++] = i;
-    if (!ne) { k->timer = 1; return; }  // everyone shielded: wait a tick
-    if (ne > 1 && k->same_target >= 2) {  // third consecutive pick can't repeat a target
+    if (!ne) { k->timer = 1; return; }
+    if (ne > 1 && k->same_target >= 2) {
         int m = 0; for (int i = 0; i < ne; i++) if (el[i] != k->last_target) el[m++] = el[i];
         ne = m;
     }
-    int fresh = k->bag == (k->phase >= 2 ? 0x1F : 0x07);
+    if (bag_empty(k)) wick_refill_bag(w);
     long bs = -1000000; int ba = -1, bt = -1;
-    for (int pass = 0; pass < 2 && ba < 0; pass++)
+    for (int pass = 0; pass < 2 && ba < 0; pass++) {
+        if (pass == 1) wick_refill_bag(w);
         for (int a = 0; a < WA_N; a++) {
-            if (!(k->bag & (1 << a))) continue;
-            if (pass == 0 && fresh && a == k->last_draw && __builtin_popcount(k->bag) > 1) continue;
+            if (!k->bag[a]) continue;
             for (int e = 0; e < ne; e++) {
+                if (!act_ok(w, a, el[e])) continue;
                 int x[8]; wick_feats(w, a, el[e], x);
                 long s;
                 if (pol->type == AI_MLP) {
                     int8_t f[AI_NF] = {0};
                     f[0] = 127; for (int q = 0; q < 8; q++) f[1 + q] = (int8_t)(x[q] * 8);
-                    f[9 + a] = 127;
                     ai_net_t net = {AI_MLP, 1, (uint8_t)pol->nh, pol->w};
                     int32_t sc[1]; ai_decide(&net, f, 0, 1, sc);
-                    s = sc[0] / 64;
+                    s = sc[0] / 64 + a;
                 } else {
                     s = 0; for (int q = 0; q < 8; q++) s += (long)pol->w[a * 8 + q] * x[q];
                 }
@@ -775,21 +836,19 @@ static void wick_pick(World *w) {
                 if (s > bs) { bs = s; ba = a; bt = el[e]; }
             }
         }
-    if (ba < 0) { wick_refill_bag(w); k->timer = 1; return; }
-    k->bag &= ~(1 << ba); k->last_draw = ba;
+    }
+    if (ba < 0) { ba = WA_GUST; bt = el[0]; }
+    else k->bag[ba]--;
+    k->last_draw = ba;
+    k->chain_shove = 0;
     wick_start(w, ba, bt);
 }
 
 static void wick_stun(World *w, int len, int kind) {
     Wick *k = &w->wk;
-    k->state = WS_STUN; k->timer = len; k->b.y = 0;
-    for (int i = 0; i < MAXP; i++) k->hits_left[i] = WK_STUN_HITS;
-    if (kind == 0) k->stuns_upd++; else if (kind == 1) k->stuns_bell++; else k->stuns_parry++;
-    for (int i = 0; i < w->np; i++) if (w->p[i].lifted) w->p[i].lift_hit = 1;
-}
-static void wick_open(World *w) {
-    Wick *k = &w->wk;
-    k->state = WS_OPEN_SINK; k->timer = WK_OPEN_SINK; k->openings++;
+    wick_set_rest(w, WS_STUN, len, 1);
+    k->b.y = 0;
+    if (kind == 0) k->stuns_ram++; else if (kind == 1) k->stuns_bell++; else k->stuns_sky++;
 }
 
 static void wick_take(World *w, int pi, int dmg) {
@@ -800,64 +859,42 @@ static void wick_take(World *w, int pi, int dmg) {
     k->hp -= dmg;
     w->p[pi].dealt += dmg;
     wick_score_damage(w, dmg);
-    if (k->phase == 1 && before > p2 && k->hp <= p2) {
-        k->hp = p2; k->phase = 2; k->state = WS_TRANSITION; k->timer = WK_TRANSITION;
-        w->ar.bell_used = 0; wick_refill_bag(w); k->b.y = WK_HOVER;
-        w->res.phase_reached = 2; w->phase_hi = 2;
-        // roster members who died or retreated rejoin at the next phase start (already counted in HP)
-        for (int i = 0; i < w->np; i++) {
+    int newphase = 0;
+    if (k->phase == 1 && before > p2 && k->hp <= p2) { k->hp = p2; newphase = 2; }
+    else if (k->phase == 2 && before > p3 && k->hp <= p3) { k->hp = p3; newphase = 3; }
+    else if (k->hp <= 0) {
+        k->hp = 0; w->res.wick_frac = 0;
+        end_fight(w, 1);
+        return;
+    }
+    if (newphase) {
+        k->phase = newphase; wick_set_rest(w, WS_TRANSITION, WK_TRANSITION, 0);
+        w->ar.bell_used = 0; wick_refill_bag(w); k->b.y = WK_HOVER; k->ring_r = 0;
+        for (int i = 0; i < MAXPROJ; i++) if (w->pr[i].kind == 1) w->pr[i].alive = 0;
+        w->res.phase_reached = newphase; if (w->phase_hi < newphase) w->phase_hi = newphase;
+        for (int i = 0; i < w->np; i++) {   // roster members who died or retreated rejoin at the next phase start
             Player *p = &w->p[i];
             if (!p->present_ok || !CFG.r.roster_fixed || !p->was_roster) continue;
             if (p->alive && p->roster) continue;
             if (!p->alive) { p->alive = 1; p->hp = 20; }
-            p->roster = 1; p->present = 1;
+            p->roster = 1; p->present = 1; p->inactive_until = 0;
             p->b.x = 12; p->b.z = 0; p->b.y = 0; p->shield_until = w->tick + WK_RETURN_SHIELD;
         }
-    } else if (k->phase == 2 && k->hp <= p3) {
-        k->hp = p3; k->phase = 3; w->res.phase_reached = 3;
-        w->res.wick_frac = k->hp / k->maxhp;
-        end_fight(w, 1);
     }
 }
 
-// a counted player hit on Wick
+// a counted player hit on Wick: always lands, except during the transition and ARMORED moves
 static void hit_wick(World *w, int pi) {
     Wick *k = &w->wk;
-    Player *p = &w->p[pi];
-    int immune = w->tick < k->immune_until;
-    if (!CFG.r.dmg_windows) {  // as first written: damage any time, any hit parries
-        if (k->state == WS_WIND && k->act == WA_INHALE && k->wind_len - k->timer <= WK_INH_PARRY && !immune) {
-            wick_stun(w, WK_INH_STUN, 2); p->parries++; return;
-        }
-        int dmg = k->state == WS_STUN ? (int)(CFG.k.weapon * WK_STUN_MULT) : CFG.k.weapon;
-        wick_take(w, pi, dmg);
-        return;
-    }
-    switch (k->state) {
-    case WS_WIND:
-        if (k->act == WA_INHALE && k->wind_len - k->timer <= WK_INH_PARRY && !k->forfeit[pi] && !immune) {
-            wick_stun(w, WK_INH_STUN, 2); p->parries++;
-        } else w->res.clangs++;
-        break;
-    case WS_RESOLVE:
-        if (k->act == WA_UPDRAFT && p->b.y > 1.0f && !immune && k->lift_open) { wick_stun(w, WK_UPD_STUN, 0); p->lift_hit = 1; }
-        else w->res.clangs++;
-        break;
-    case WS_OPEN:
-        if (k->hits_left[pi] > 0) { k->hits_left[pi]--; wick_take(w, pi, CFG.k.weapon); } else w->res.clangs++;
-        break;
-    case WS_STUN:
-        if (k->hits_left[pi] > 0) { k->hits_left[pi]--; wick_take(w, pi, (int)floorf(CFG.k.weapon * WK_STUN_MULT)); } else w->res.clangs++;
-        break;
-    default: w->res.clangs++;
-    }
+    if (k->state == WS_TRANSITION) { w->res.clangs++; return; }
+    if (CFG.r.dmg_windows && wick_armored(k)) { w->res.clangs++; k->deflects++; return; }
+    int dmg = k->bonus ? (int)floorf(CFG.k.weapon * WK_STUN_MULT) : CFG.k.weapon;
+    wick_take(w, pi, dmg);
 }
 
-// pose used when resolving an attack against player i (pending hits after leaving the volume)
 static int wick_pose(World *w, int i, float *x, float *y, float *z) {
     Player *p = &w->p[i];
     if (!p->present || !p->alive || p->creative) return 0;
-    if (p->exited_seq == w->wk.seq && CFG.r.pending_hits) { *x = p->ex; *y = p->ey; *z = p->ez; return 1; }
     if (w->tick < p->shield_until || w->tick < p->inactive_until) return 0;
     if (!p->roster && CFG.r.roster_fixed) return 0;
     *x = p->b.x; *y = p->b.y; *z = p->b.z;
@@ -867,9 +904,90 @@ static void wick_hit(World *w, int i, float dmg, int act, float kx, float kz, fl
     Wick *k = &w->wk;
     if (k->hitmask >> i & 1) return;
     k->hitmask |= 1 << i;
-    Player *p = &w->p[i];
-    if (p->exited_seq == k->seq) { p->exited_seq = -1; float sh = p->shield_until; p->shield_until = 0; hurt_player(w, i, dmg, wick_atk_src(act), 0, 0, 0); p->shield_until = sh; return; }
     hurt_player(w, i, dmg, wick_atk_src(act), kx, kz, kb);
+}
+static int wick_sees(World *w, float x, float y, float z) {
+    Wick *k = &w->wk;
+    return ray_clear(&w->ar, k->b.x, 1.0f, k->b.z, x, y + 1.0f, z);
+}
+// circular burst around (cx,cz): r in [r0, r1], feet below hmax
+static void wick_burst(World *w, float cx, float cz, float r0, float r1, float hmax, float dmg, int act, float kb) {
+    for (int i = 0; i < w->np; i++) {
+        float x, y, z;
+        if (!wick_pose(w, i, &x, &y, &z)) continue;
+        float d = dist2d(x, z, cx, cz);
+        if (d < r0 - 0.3f || d > r1 + 0.3f || y > hmax) continue;
+        if (!ray_clear(&w->ar, cx, 0.5f, cz, x, y + 0.5f, z)) continue;
+        float ox = x - cx, oz = z - cz; if (fabsf(ox) + fabsf(oz) < 1e-3f) { ox = -cx; oz = -cz; }
+        wick_hit(w, i, dmg, act, ox, oz, kb);
+    }
+}
+
+void wick_fire_charge(World *w, int ti);
+// the burst fans out of the raised arms (spiral tell), then each charge homes in at the limited turn rate
+static const float GUST_FAN[8] = {0.0f, 0.45f, -0.45f, 0.25f, -0.25f, 0.6f, -0.6f, 0.0f};
+static int live_charges(World *w) { int n = 0; for (int i = 0; i < MAXPROJ; i++) n += w->pr[i].alive && w->pr[i].kind == 1; return n; }
+static void fire_charge(World *w, int ti, int idx) {
+    Wick *k = &w->wk;
+    for (int s = 0; s < MAXPROJ; s++) {
+        Proj *pr = &w->pr[s];
+        if (pr->alive) continue;
+        Player *t = &w->p[ti];
+        pr->alive = 1; pr->kind = 1; pr->target = ti; pr->born = w->tick;
+        pr->x = k->b.x; pr->z = k->b.z; pr->y = k->b.y + 1.4f;
+        float dx = t->b.x - pr->x, dy = torso(t) - pr->y, dz = t->b.z - pr->z, L = sqrtf(dx * dx + dy * dy + dz * dz) + 1e-6f;
+        float fan = CFG.k.gust_fan ? GUST_FAN[idx & 7] * CFG.k.gust_fan / 100.0f : 0, c = cosf(fan), sn = sinf(fan);
+        float hx = dx * c - dz * sn, hz = dx * sn + dz * c;
+        pr->vx = hx / L * WK_GUST_SPEED; pr->vy = dy / L * WK_GUST_SPEED; pr->vz = hz / L * WK_GUST_SPEED;
+        pr->ttl = WK_GUST_LIFE; pr->owner = -1; pr->ox = pr->x; pr->oz = pr->z;
+        return;
+    }
+}
+
+void wick_fire_charge(World *w, int ti) { static int n; fire_charge(w, ti, n++ % WK_GUST_N); }
+// Wick wind charges: home at a limited turn rate for 20 t, stopped by solid blocks
+static void charge_update(World *w, Proj *pr) {
+    float turn = wk_p3(w) ? WK_GUST_TURN3 : WK_GUST_TURN;
+    if (w->tick - pr->born < WK_GUST_HOME_T && pr->target >= 0 && pr->target < w->np && player_targetable(w, &w->p[pr->target])) {
+        Player *t = &w->p[pr->target];
+        float dx = t->b.x - pr->x, dz = t->b.z - pr->z;
+        float want = atan2f(dz, dx), cur = atan2f(pr->vz, pr->vx), d = want - cur;
+        while (d > 3.14159f) d -= 6.28318f;
+        while (d < -3.14159f) d += 6.28318f;
+        d = clampf(d, -turn, turn);
+        float h = sqrtf(pr->vx * pr->vx + pr->vz * pr->vz), na = cur + d;
+        float hd = sqrtf(dx * dx + dz * dz) + 1e-6f;
+        float vy = (torso(t) - pr->y) / hd * h;             // aim height at the torso
+        vy = clampf(vy, -0.35f, 0.35f);
+        float sp = WK_GUST_SPEED;
+        float hh = sqrtf(fmaxf(0, sp * sp - vy * vy));
+        pr->vx = cosf(na) * hh; pr->vz = sinf(na) * hh; pr->vy = vy;
+    }
+    for (int sub = 0; sub < 2 && pr->alive; sub++) {
+        pr->x += pr->vx / 2; pr->y += pr->vy / 2; pr->z += pr->vz / 2;
+        if (col_top(&w->ar, pr->x, pr->z) > pr->y || pr->y < -0.5f) { pr->alive = 0; break; }
+        int i0 = (int)floorf(pr->x) + GOFF, j0 = (int)floorf(pr->z) + GOFF;
+        if (i0 >= 0 && j0 >= 0 && i0 < GRID && j0 < GRID) { int rf = w->ar.roof[i0][j0]; if (rf && pr->y >= rf && pr->y < rf + 1) { pr->alive = 0; break; } }
+        for (int i = 0; i < w->np; i++) {
+            Player *p = &w->p[i];
+            if (!player_targetable(w, p)) continue;
+            if (!p->roster && CFG.r.roster_fixed) continue;
+            float dy = pr->y - torso(p);
+            if (dist2d(p->b.x, p->b.z, pr->x, pr->z) < WK_GUST_HIT + 0.3f && fabsf(dy) < 1.1f) {
+                hurt_player(w, i, WK_GUST_DMG, A_GUST, pr->vx, pr->vz, WK_GUST_KB);
+                pr->alive = 0; break;
+            }
+        }
+    }
+    if (--pr->ttl <= 0) pr->alive = 0;
+    if (sqrtf(pr->x * pr->x + pr->z * pr->z) > 30) pr->alive = 0;
+}
+
+static void wick_after(World *w) {   // attack over: recovery
+    Wick *k = &w->wk;
+    float r = sqrtf(k->b.x * k->b.x + k->b.z * k->b.z);
+    if (r > WK_LEASH) { k->b.x *= WK_LEASH / r; k->b.z *= WK_LEASH / r; }
+    wick_set_rest(w, WS_RECOVER, wick_rec_len(w, k->act), k->act == WA_PINWHEEL);
 }
 
 static void wick_resolve_start(World *w) {
@@ -877,212 +995,231 @@ static void wick_resolve_start(World *w) {
     check_telegraph(w, k->wind_start, k->wind_len, k->timer);
     k->state = WS_RESOLVE; k->timer = 0;
     switch (k->act) {
-    case WA_GALE: k->res_len = 4; break;
-    case WA_UPDRAFT: {
-        k->res_len = WK_UPD_LIFT_T + WK_UPD_FALL_T; k->lift_open = 1;
-        int any = 0; float lx = 0, lz = 0;
+    case WA_GUST: k->res_len = 1000; break;            // ends when every charge is out
+    case WA_SHOVE:
+        wick_burst(w, k->b.x, k->b.z, 0, WK_SHOVE_R, k->b.y + 1.0f, WK_SHOVE_DMG, WA_SHOVE, WK_SHOVE_KB);
+        for (int i = 0; i < w->np; i++) w->p[i].hug = 0;
+        wick_after(w); break;
+    case WA_LINE:
         for (int i = 0; i < w->np; i++) {
             float x, y, z;
-            if (!wick_pose(w, i, &x, &y, &z)) continue;
-            int inring = 0;
-            for (int l = 0; l < k->nl; l++) if (dist2d(x, z, k->lx[l], k->lz[l]) <= WK_UPD_R + 0.3f) inring = 1;
-            if (inring && y < 2.0f) {
-                Player *p = &w->p[i];
-                // a ceiling or roof stops the lift: no landing damage
-                if (blocked(&w->ar, p->b.x, p->b.z, 0.3f, 1.8f, p->b.y + 1.0f, 0)) continue;
-                if (p->exited_seq == k->seq) { wick_hit(w, i, WK_UPD_DMG, WA_UPDRAFT, 0, 0, 0); continue; }
-                p->lifted = 1; p->lift_hit = 0; p->lift_t = WK_UPD_LIFT_T + WK_UPD_FALL_T; p->b.vx = p->b.vz = 0;
-                any++; lx = p->b.x; lz = p->b.z;
+            if (!wick_pose(w, i, &x, &y, &z) || y > 2.5f) continue;
+            for (int l = 0; l < k->nl; l++) {
+                float rx = x - k->lx[l], rz = z - k->lz[l];
+                float along = rx * k->ldx[l] + rz * k->ldz[l], perp = fabsf(-rx * k->ldz[l] + rz * k->ldx[l]);
+                if (fabsf(along) <= WK_LINE_LEN / 2 && perp <= WK_LINE_HALF + 0.3f && wick_sees(w, x, y, z)) {
+                    wick_hit(w, i, WK_LINE_DMG, WA_LINE, k->ldx[l], k->ldz[l], WK_LINE_KB); break;
+                }
             }
         }
-        if (any) {  // Wick rises to 2.5-3 blocks from the lifted player, toward its own position, at +5
-            float ux = k->b.x - lx, uz = k->b.z - lz; norm2(&ux, &uz);
-            if (fabsf(ux) + fabsf(uz) < 0.1f) { ux = -lx; uz = -lz; norm2(&ux, &uz); }
-            k->b.x = lx + ux * 2.75f; k->b.z = lz + uz * 2.75f; k->b.y = 5;
-        }
-        break;
-    }
-    case WA_DIVE: {
-        k->res_len = WK_DIVE_TRAVEL;
+        wick_after(w); break;
+    case WA_RING:
+        wick_burst(w, k->b.x, k->b.z, WK_RING_IN, WK_RING_OUT, 1.5f, WK_RING_DMG, WA_RING, WK_RING_KB);
+        wick_after(w); break;
+    case WA_RAM: {
         Player *t = &w->p[k->target];
-        k->px = t->b.x; k->pz = t->b.z; k->py = t->b.y;  // locks when the whistle ends
-        k->sx = k->b.x; k->sz = k->b.z; k->sy = k->b.y;
+        float dx = t->b.x - k->b.x, dz = t->b.z - k->b.z;
+        if (fabsf(dx) + fabsf(dz) > 1e-3f) { norm2(&dx, &dz); k->dirx = dx; k->dirz = dz; }   // the lane locks at the end of the tell
+        k->sx = k->b.x; k->sz = k->b.z; k->ring_r = 0;
+        k->res_len = (int)ceilf(WK_RAM_LEN / wick_ram_speed(w));
         break;
     }
-    case WA_SCORCH:
-        for (int i = 0; i < w->np; i++) {
-            float x, y, z;
-            if (!wick_pose(w, i, &x, &y, &z)) continue;
-            if (!w->p[i].roster) continue;
-            if (sqrtf(x * x + z * z) > WK_SCORCH_SAFE) wick_hit(w, i, WK_SCORCH_DMG, WA_SCORCH, 0, 0, 0);
-        }
-        k->res_len = 1;
+    case WA_UNDERTOW: k->res_len = WK_UND_T; break;
+    case WA_SKYFALL:
+        k->b.y = 0; k->sx = k->b.x; k->sz = k->b.z; k->ring_r = 0.01f; k->hitmask = 0;
+        wick_stun(w, WK_SKY_STUN, 2);
         break;
-    case WA_INHALE:
-        for (int i = 0; i < w->np; i++) {
-            float x, y, z;
-            if (!wick_pose(w, i, &x, &y, &z)) continue;
-            if (ray_clear(&w->ar, k->b.x, k->b.y + 1.5f, k->b.z, x, y + 1.0f, z)) wick_hit(w, i, WK_INH_DMG, WA_INHALE, 0, 0, 0);
-        }
-        k->res_len = 1;
-        break;
+    case WA_PINWHEEL: k->res_len = wick_pin_beat(w) * WK_PIN_BEATS; break;
     }
 }
 
 static void wick_update(World *w) {
     Wick *k = &w->wk;
     if (!k->active || w->res.done) return;
-    if (roster_alive(w) == 0) {
-        // wipe: attempt over
-        w->res.wick_frac = k->hp / k->maxhp;
-        end_fight(w, 0);
-        return;
-    }
-    switch (k->state) {
-    case WS_TRANSITION:
-        { float dx = -k->b.x, dz = -k->b.z, L = sqrtf(dx * dx + dz * dz); if (L > 0.3f) { k->b.x += dx / L * fminf(L, WK_GLIDE); k->b.z += dz / L * fminf(L, WK_GLIDE); } }
-        if (--k->timer <= 0) { k->state = WS_IDLE; k->timer = wick_idle(w); wick_glide_point(w); }
-        break;
-    case WS_IDLE: {
-        float dx = k->gx - k->b.x, dz = k->gz - k->b.z, L = sqrtf(dx * dx + dz * dz);
-        if (L > 0.05f) { float s = fminf(L, WK_GLIDE); k->b.x += dx / L * s; k->b.z += dz / L * s; }
-        k->b.y = WK_HOVER;
-        if (--k->timer <= 0) wick_pick(w);
-        break;
-    }
-    case WS_WIND:
-        k->timer++;
-        if (k->act == WA_DIVE) k->b.y = WK_HOVER + 3.0f * k->timer / k->wind_len;
-        if (k->act == WA_SCORCH && k->timer <= WK_SCORCH_GLIDE) {  // glide to centre over 20 t
-            float f = 1.0f / (WK_SCORCH_GLIDE - k->timer + 1);
-            k->b.x -= k->b.x * f; k->b.z -= k->b.z * f;
-        }
-        if (k->act == WA_INHALE) {
-            k->b.y = k->timer > k->wind_len - WK_INH_PARRY ? 1.0f : WK_HOVER;
-            for (int i = 0; i < w->np; i++) {
-                Player *p = &w->p[i];
-                if (!player_targetable(w, p) || p->lifted) continue;
-                if (!ray_clear(&w->ar, k->b.x, k->b.y + 1.5f, k->b.z, p->b.x, torso(p), p->b.z)) continue;
-                float dx = k->b.x - p->b.x, dz = k->b.z - p->b.z, L = sqrtf(dx * dx + dz * dz);
-                if (L > 1.5f) move_h(&w->ar, &p->b, 0.3f, 1.8f, dx / L * WK_INH_PULL, dz / L * WK_INH_PULL, 0);
+    if (roster_alive(w) == 0) { w->res.wick_frac = k->hp / k->maxhp; end_fight(w, 0); return; }
+    // Skyfall ring (runs on during the landing stun)
+    if (k->ring_r > 0) {
+        float r0 = k->ring_r, r1 = r0 + wick_sky_grow(w);
+        for (int i = 0; i < w->np; i++) {
+            float x, y, z;
+            if (!wick_pose(w, i, &x, &y, &z) || (k->hitmask >> i & 1)) continue;
+            float d = dist2d(x, z, k->sx, k->sz);
+            if (d >= r0 - 0.3f && d <= r1 + 0.3f && y < WK_SKY_H && ray_clear(&w->ar, k->sx, 0.5f, k->sz, x, y + 0.5f, z)) {
+                k->hitmask |= 1 << i;
+                float ox = x - k->sx, oz = z - k->sz; if (fabsf(ox) + fabsf(oz) < 1e-3f) ox = 1;
+                hurt_player(w, i, WK_SKY_DMG, A_SKYFALL, ox, oz, WK_SKY_KB);
             }
         }
+        k->ring_r = r1 > WK_SKY_R ? 0 : r1;
+    }
+    switch (k->state) {
+    case WS_TRANSITION: {
+        float dx = -k->b.x, dz = -k->b.z, L = sqrtf(dx * dx + dz * dz);
+        if (L > 0.3f) { k->b.x += dx / L * fminf(L, 0.3f); k->b.z += dz / L * fminf(L, 0.3f); }
+        k->b.y = WK_HOVER;
+        if (--k->timer <= 0) { wick_set_rest(w, WS_IDLE, wick_idle(w), 0); wick_glide_point(w); }
+        break;
+    }
+    case WS_IDLE: case WS_RECOVER: {
+        if (!k->bonus) {
+            if (w->tick % 20 == 0) wick_glide_point(w);
+            float dx = k->gx - k->b.x, dz = k->gz - k->b.z, L = sqrtf(dx * dx + dz * dz);
+            if (L > 0.05f) { float s = fminf(L, WK_GLIDE); k->b.x += dx / L * s; k->b.z += dz / L * s; }
+        }
+        k->b.y = k->bonus ? 0.5f : WK_HOVER;
+        if (--k->timer <= 0) {
+            if (k->state == WS_RECOVER) { wick_set_rest(w, WS_IDLE, wick_idle(w), 0); wick_glide_point(w); }
+            else wick_pick(w);
+        }
+        break;
+    }
+    case WS_STUN:
+        k->b.y = 0;
+        if (--k->timer <= 0) { wick_set_rest(w, WS_IDLE, wick_idle(w), 0); wick_glide_point(w); }
+        break;
+    case WS_WIND:
+        k->timer++;
+        if (k->act == WA_SKYFALL) k->b.y = WK_HOVER + WK_SKY_RISE * fminf(1, k->timer / 6.0f);
+        else if (k->act == WA_RAM) {
+            k->b.y = 0.5f;
+            Player *t = &w->p[k->target];
+            float dx = t->b.x - k->b.x, dz = t->b.z - k->b.z;
+            if (fabsf(dx) + fabsf(dz) > 1e-3f) { norm2(&dx, &dz); k->dirx = dx; k->dirz = dz; }   // the lane follows during the tell
+        } else k->b.y = WK_HOVER;
         if (k->timer >= k->wind_len) wick_resolve_start(w);
         break;
     case WS_RESOLVE:
         k->timer++;
-        if (k->act == WA_GALE) {
-            for (int i = 0; i < w->np; i++) {
-                float x, y, z;
-                if (!wick_pose(w, i, &x, &y, &z)) continue;
-                float rx = x - k->b.x, rz = z - k->b.z;
-                int inl = 0;
-                for (int l = 0; l < k->nl; l++) {
-                    float along = rx * k->ldx[l] + rz * k->ldz[l], perp = fabsf(-rx * k->ldz[l] + rz * k->ldx[l]);
-                    if (along >= 0 && along <= WK_GALE_LEN && perp <= WK_GALE_HALF + 0.3f) inl = 1;
+        if (k->act == WA_GUST) {
+            if (k->shots_left > 0 && w->tick >= k->shot_next && live_charges(w) < WK_MAX_CHARGES) {
+                int tgt = k->target;
+                if (CFG.k.group_extra) {   // groups: charges go round the roster
+                    int list[MAXP], n = 0;
+                    for (int i = 0; i < w->np; i++) if (eligible(w, i)) list[n++] = i;
+                    if (n) { int start = 0; for (int i = 0; i < n; i++) if (list[i] == k->target) start = i; tgt = list[(start + k->shot_rr) % n]; }
                 }
-                if (!inl || y > 3.0f) continue;
-                if (!ray_clear(&w->ar, k->b.x, 1.0f, k->b.z, x, y + 1.0f, z)) continue;  // pillars give cover
-                wick_hit(w, i, WK_GALE_DMG, WA_GALE, k->dirx, k->dirz, WK_GALE_PUSH * WK_GALE_PUSH_T);
+                k->shot_rr++;
+                fire_charge(w, tgt, k->shot_rr - 1);
+                k->shots_left--; k->shot_next = w->tick + wick_gust_gap(w);
             }
-        } else if (k->act == WA_DIVE) {
-            float f = (float)k->timer / WK_DIVE_TRAVEL;
-            float nx = k->sx + (k->px - k->sx) * f, nz = k->sz + (k->pz - k->sz) * f, ny = k->sy + (k->py - k->sy) * f;
-            // pillar crossing
-            for (int q = 0; q < 4 && k->state == WS_RESOLVE; q++) {
-                float ex = fabsf(nx - PILLAR_C[q][0]), ez = fabsf(nz - PILLAR_C[q][1]);
-                if (ex < 1.5f && ez < 1.5f && ny < DECK_PILLAR_H + 0.5f) {
-                    Player *t = &w->p[k->target];
-                    float moved = dist2d(t->b.x, t->b.z, k->px, k->pz);
-                    if (moved >= WK_DIVE_MOVED && !(w->ar.bell_used >> q & 1) && w->tick >= k->immune_until && !k->forced) {
-                        w->ar.bell_used |= 1 << q;
-                        k->b.x = nx; k->b.z = nz;
-                        wick_stun(w, WK_DIVE_STUN, 1);
-                        return;
-                    }
-                    ny = DECK_PILLAR_H + 0.5f;  // skims over the pillar
-                }
-            }
-            k->b.x = nx; k->b.z = nz; k->b.y = ny;
-            if (k->timer >= WK_DIVE_TRAVEL) {
+            if (k->shots_left <= 0) wick_after(w);
+        } else if (k->act == WA_RAM) {
+            float sp = wick_ram_speed(w);
+            float nx = k->b.x + k->dirx * sp, nz = k->b.z + k->dirz * sp;
+            int stop = 0, bell = -1;
+            for (int q = 0; q < 4; q++) if (fabsf(nx - PILLAR_C[q][0]) < 1 + WK_R && fabsf(nz - PILLAR_C[q][1]) < 1 + WK_R) { stop = 1; bell = q; }
+            if (sqrtf(nx * nx + nz * nz) > WK_LEASH) stop = 1;
+            if (!stop) {
                 for (int i = 0; i < w->np; i++) {
                     float x, y, z;
                     if (!wick_pose(w, i, &x, &y, &z)) continue;
-                    if (dist2d(x, z, k->px, k->pz) <= WK_DIVE_R + 0.3f && fabsf(y - k->py) <= 2.0f) wick_hit(w, i, WK_DIVE_DMG, WA_DIVE, 0, 0, 0);
+                    float rx = x - nx, rz = z - nz;
+                    float along = rx * k->dirx + rz * k->dirz, perp = -rx * k->dirz + rz * k->dirx;
+                    if (along > -sp - 0.5f && along < 0.6f && fabsf(perp) <= WK_RAM_HALF && y < 4.0f) {
+                        float s = perp >= 0 ? 1.0f : -1.0f;
+                        wick_hit(w, i, WK_RAM_DMG, WA_RAM, k->dirx * 0.6f - k->dirz * s, k->dirz * 0.6f + k->dirx * s, WK_RAM_KB);
+                    }
                 }
-                k->b.y = 0.2f;
+                k->b.x = nx; k->b.z = nz;
             }
-        } else if (k->act == WA_UPDRAFT) {
-            if (k->timer >= WK_UPD_LIFT_T + WK_UPD_FALL_T) {
-                for (int i = 0; i < w->np; i++) if (w->p[i].lifted && !w->p[i].lift_hit) wick_hit(w, i, WK_UPD_DMG, WA_UPDRAFT, 0, 0, 0);
-                for (int i = 0; i < w->np; i++) w->p[i].lifted = 0;
-                k->lift_open = 0;
+            if (stop || k->timer >= k->res_len) {
+                if (bell >= 0 && !(w->ar.bell_used >> bell & 1)) { w->ar.bell_used |= 1 << bell; wick_stun(w, WK_RAM_BELL, 1); }
+                else wick_stun(w, WK_RAM_STUN, 0);
             }
-        }
-        if (k->state == WS_RESOLVE && k->timer >= k->res_len) {
-            // ground the opening at a valid point
-            float r = sqrtf(k->b.x * k->b.x + k->b.z * k->b.z);
-            if (r > WK_LEASH) { k->b.x *= WK_LEASH / r; k->b.z *= WK_LEASH / r; }
-            wick_open(w);
-        }
-        break;
-    case WS_OPEN_SINK:
-        k->b.y = fmaxf(0.2f, k->b.y - 1.0f);
-        if (--k->timer <= 0) { k->state = WS_OPEN; k->timer = CFG.k.wk_opening; for (int i = 0; i < MAXP; i++) k->hits_left[i] = WK_OPEN_HITS; k->b.y = 0.2f; }
-        break;
-    case WS_OPEN:
-        if (--k->timer <= 0) { k->state = WS_IDLE; k->timer = wick_idle(w); wick_glide_point(w); }
-        break;
-    case WS_STUN:
-        if (--k->timer <= 0) {
-            k->immune_until = w->tick + WK_STUN_IMMUNE;
-            k->state = WS_IDLE; k->timer = wick_idle(w); wick_glide_point(w);
-            for (int i = 0; i < w->np; i++) w->p[i].lifted = 0;
+        } else if (k->act == WA_UNDERTOW) {
+            float step = WK_UND_PULL / WK_UND_T;
+            for (int i = 0; i < w->np; i++) {
+                Player *p = &w->p[i];
+                float x, y, z;
+                if (!wick_pose(w, i, &x, &y, &z)) continue;
+                float dx = k->b.x - x, dz = k->b.z - z, L = sqrtf(dx * dx + dz * dz);
+                if (L > WK_UND_R || L < 1.2f || !ray_clear(&w->ar, k->b.x, k->b.y + 1.2f, k->b.z, x, y + 1.0f, z)) continue;
+                move_h(&w->ar, &p->b, 0.3f, 1.8f, dx / L * step, dz / L * step, 0);
+            }
+            if (k->timer >= k->res_len) {
+                int close = -1;
+                for (int i = 0; i < w->np; i++) { float x, y, z; if (wick_pose(w, i, &x, &y, &z) && dist2d(x, z, k->b.x, k->b.z) <= WK_SHOVE_R) close = i; }
+                if (close >= 0) {   // the chain: Shove with a 4 t tell
+                    k->chain_shove = 1; k->forced = 1;
+                    wick_start(w, WA_SHOVE, close);
+                    k->uses[WA_SHOVE]--; w->res.uses[A_SHOVE_W]--;   // counted as part of the Undertow
+                } else wick_after(w);
+            }
+        } else if (k->act == WA_PINWHEEL) {
+            // the arms turn smoothly, 90 degrees per beat, and strike on the beat: whoever is under an arm then,
+            // with feet below knee height, is hit. Every beat finds the arms on the same four lines, so the gaps
+            // between them stay safe; jumping on the beat also works.
+            int beat = wick_pin_beat(w);
+            k->pin_a += 1.5708f / beat;
+            if (k->timer % beat == 0) {
+                for (int i = 0; i < w->np; i++) {
+                    float x, y, z;
+                    if (!wick_pose(w, i, &x, &y, &z)) continue;
+                    float d = dist2d(x, z, k->b.x, k->b.z);
+                    if (d < WK_PIN_R0 - 0.3f || d > WK_PIN_R1 + 0.3f || y >= WK_PIN_H) continue;
+                    float phi = atan2f(z - k->b.z, x - k->b.x);
+                    float rel = fmodf(fmodf(phi - k->pin_a, 1.5708f) + 1.5708f, 1.5708f);   // 0..90 deg past an arm
+                    float lat = fminf(rel, 1.5708f - rel) * d;                                 // blocks from the arm line
+                    if (lat <= WK_PIN_ARM + 0.3f) {
+                        float tx = -(z - k->b.z), tz = x - k->b.x;   // tangential, plus outward
+                        hurt_player(w, i, WK_PIN_DMG, A_PINWHEEL, tx / d + (x - k->b.x) / d * 0.5f, tz / d + (z - k->b.z) / d * 0.5f, WK_PIN_KB);
+                    }
+                }
+            }
+            if (k->timer >= k->res_len) wick_after(w);
         }
         break;
     }
-    // leash
     float r = sqrtf(k->b.x * k->b.x + k->b.z * k->b.z);
     if (r > WK_LEASH) { k->b.x *= WK_LEASH / r; k->b.z *= WK_LEASH / r; }
     k->b.y = clampf(k->b.y, 0, 8);
-    // anti-hug / anti-perch counters
-    int counting = k->state == WS_WIND || k->state == WS_RESOLVE || k->state == WS_IDLE;
-    if (k->act == WA_SCORCH && k->state != WS_IDLE) counting = 0;
+    // anti-hug (Shove) and anti-perch (Keel Ram) meters
+    int hug_t = CFG.k.hug_t; if (wk_p3(w)) hug_t = hug_t * 7 / 10;
     for (int i = 0; i < w->np; i++) {
         Player *p = &w->p[i];
         if (!p->roster || !p->alive) continue;
-        if (dist2d(p->b.x, p->b.z, k->b.x, k->b.z) < WK_HUG_R) { if (counting) p->hug++; p->away = 0; }
-        else if (++p->away >= WK_HUG_CLEAR) p->hug = 0;
-        if (p->b.y > WK_PERCH_Y && !p->lifted && p->lift_t <= 0) p->perch++; else p->perch = 0;
+        if (dist2d(p->b.x, p->b.z, k->b.x, k->b.z) < WK_HUG_R && k->state != WS_TRANSITION && !k->bonus) p->hug++;
+        else { p->hug -= 2; if (p->hug < 0) p->hug = 0; }
+        if (p->b.y > WK_PERCH_Y) p->perch++; else p->perch = 0;
         if (k->override_act < 0) {
-            if (p->perch >= WK_PERCH_T) { k->override_act = WA_DIVE; k->override_tgt = i; p->perch = 0; }
-            else if (p->hug >= WK_HUG_T && w->tick - k->last_hug_override >= WK_HUG_LIMIT) {
-                k->override_act = WA_UPDRAFT; k->override_tgt = i; p->hug = 0; k->last_hug_override = w->tick;
-            }
+            if (p->perch >= WK_PERCH_T) { k->override_act = WA_RAM; k->override_tgt = i; p->perch = 0; }
+            else if (p->hug >= hug_t) { k->override_act = WA_SHOVE; k->override_tgt = i; }
         }
     }
+    if (k->override_act == WA_SHOVE && (k->state == WS_IDLE || (k->state == WS_RECOVER && !k->bonus))) { k->last_was_override = 0; wick_pick(w); }
 }
 
 // ======================= players =======================
+// pending damage for an attack still running when a player leaves the deck volume
+static int wick_pending_dmg(int act) {
+    switch (act) {
+    case WA_GUST: return 2; case WA_SHOVE: return WK_SHOVE_DMG; case WA_LINE: return WK_LINE_DMG; case WA_RING: return WK_RING_DMG;
+    case WA_RAM: return WK_RAM_DMG; case WA_UNDERTOW: return WK_SHOVE_DMG; case WA_SKYFALL: return WK_SKY_DMG; default: return WK_PIN_DMG;
+    }
+}
 static void deck_return(World *w, int pi) {
     Player *p = &w->p[pi];
     w->res.void_events++; p->falls++;
+    if (p->void_streak && w->tick - p->void_tick >= WK_VOID_STREAK_T) p->void_streak = 0;
+    float dmg = (float)(WK_VOID_DMG << clampi(p->void_streak, 0, 3));   // 3, 6, 12, 24 (game rule)
+    if (p->void_streak < 3) p->void_streak++;
+    p->void_tick = w->tick;
+    Wick *k = &w->wk;
     if (!CFG.r.landing_return) {
         // as the server works today: 32 blocks above the highest block in the column -> back onto the deck
         float th = atan2f(p->b.z, p->b.x);
         p->b.x = 15.0f * cosf(th); p->b.z = 15.0f * sinf(th); p->b.y = 1;
-        float dmg = 3.0f * (float)(1 << clampi(p->void_streak, 0, 4)); p->void_streak++;
-        p->inactive_until = w->tick + 30;  // falling back from the sky
+        p->inactive_until = w->tick + 30;
         p->b.vx = p->b.vy = p->b.vz = 0; p->kb_left = 0;
         hurt_player(w, pi, dmg, SRC_VOID, 0, 0, 0);
         return;
     }
-    // pending hit: remember the pose at the moment of leaving
-    Wick *k = &w->wk;
-    if (k->state == WS_WIND || (k->state == WS_RESOLVE && k->act != WA_UPDRAFT)) {
-        p->exited_seq = k->seq; p->ex = clampf(p->b.x, -16, 16); p->ez = clampf(p->b.z, -16, 16); p->ey = 0;
+    // pending hit: an attack already running when you left still hits you
+    if (CFG.r.pending_hits && k->active && (k->state == WS_WIND || k->state == WS_RESOLVE) && p->exited_seq != k->seq) {
+        p->exited_seq = k->seq;
+        hurt_player(w, pi, wick_pending_dmg(k->act), wick_atk_src(k->act), 0, 0, 0);
+        if (!p->alive) return;
     }
-    // inner landing farthest from Wick
     float best = -1; int bl = 0;
     for (int l = 0; l < 4; l++) {
         float lx = l == 0 ? 12 : l == 1 ? -12 : 0, lz = l == 2 ? 12 : l == 3 ? -12 : 0;
@@ -1091,7 +1228,7 @@ static void deck_return(World *w, int pi) {
     }
     p->b.x = bl == 0 ? 12 : bl == 1 ? -12 : 0; p->b.z = bl == 2 ? 12 : bl == 3 ? -12 : 0; p->b.y = 0;
     p->b.vx = p->b.vy = p->b.vz = 0; p->b.ground = 1; p->kb_left = 0; p->lift_t = 0; p->lifted = 0; p->hook_left = 0;
-    hurt_player(w, pi, WK_RETURN_DMG, SRC_RETURN, 0, 0, 0);
+    hurt_player(w, pi, dmg, SRC_RETURN, 0, 0, 0);
     p->shield_until = w->tick + WK_RETURN_SHIELD;
 }
 
@@ -1111,9 +1248,6 @@ static void player_swing(World *w, int pi, int target) {
     Player *p = &w->p[pi];
     p->last_swing = w->tick; p->swings++;
     Wick *k = &w->wk;
-    if (deck(w) && k->active && k->state == WS_WIND && k->act == WA_INHALE && CFG.r.parry_forfeit &&
-        k->wind_len - k->timer > WK_INH_PARRY)
-        k->forfeit[pi] = 1;   // an early swing clangs and forfeits this player's parry
     if (target < 0) return;
     if (w->tick < p->shield_until || w->tick < p->eat_until) return;
     if (CFG.r.counted_gate && w->tick - p->last_counted < T_COUNTED_GATE) return;
@@ -1186,8 +1320,7 @@ static void player_apply(World *w, int pi) {
         }
         if (p->pending_heal && w->tick >= p->eat_until) { p->hp = fminf(20, p->hp + WK_SOUP_HEAL); p->pending_heal = 0; }
         if (s->in_hook && w->tick >= p->hook_ready) {
-            int inhale = deck(w) && w->wk.state == WS_WIND && w->wk.act == WA_INHALE;
-            if (!inhale && dist2d(px0, pz0, s->hook_tx, s->hook_tz) <= 20 && hook_anchor_ok(w, s->hook_tx, s->hook_ty, s->hook_tz)) {
+            if (dist2d(px0, pz0, s->hook_tx, s->hook_tz) <= 20 && hook_anchor_ok(w, s->hook_tx, s->hook_ty, s->hook_tz)) {
                 p->hook_left = 12; p->hook_x = s->hook_tx; p->hook_y = s->hook_ty; p->hook_z = s->hook_tz; p->hook_ready = w->tick + ((deck(w) && CFG.k.hook_cd) ? CFG.k.hook_cd : 60);
             }
         }
@@ -1229,7 +1362,7 @@ static void player_apply(World *w, int pi) {
     }
     if (p->kb_left > 0) { move_h(&w->ar, &p->b, 0.3f, 1.8f, p->kbx, p->kbz, 0); p->kb_left--; }
     if (p->lift_t > 0) {  // Updraft: up to +6 over 10 t, then descend at 0.15 b/t
-        int up = p->lift_t > WK_UPD_FALL_T;
+        int up = p->lift_t > 40;
         float ny = p->b.y + (up ? 0.6f : -0.15f);
         if (up && blocked(&w->ar, p->b.x, p->b.z, 0.3f, 1.8f, ny, 0)) ny = p->b.y;
         float sup = support(&w->ar, p->b.x, p->b.z, 0.3f, p->b.y, 0);
@@ -1333,7 +1466,7 @@ void world_wick(World *w, uint64_t seed, int np, const BotParams *bp, const int 
     k->maxhp = k->hp = (float)(CFG.k.wk_hp_base + CFG.k.wk_hp_per * (roster - 1));
     k->roster_n = roster;
     k->b.y = WK_HOVER; k->state = WS_IDLE; k->timer = 40; k->target = 0; k->last_target = -1;
-    k->override_act = -1; k->last_draw = -1; k->last_hug_override = -1000;
+    k->override_act = -1; k->last_draw = -1;
     for (int a = 0; a < WA_N; a++) k->age[a] = -300;
     wick_refill_bag(w);
     w->res.phase_reached = 1; w->phase_hi = 1;
@@ -1384,8 +1517,9 @@ static void new_attempt(World *w) {
     w->attempt++;
     w->res.done = 0; w->res.winner = 0;
     k->phase = w->phase_hi;
-    k->hp = k->maxhp * (k->phase >= 2 ? WK_P2_FRAC : 1.0f);
-    k->state = WS_IDLE; k->timer = 40; k->immune_until = 0; k->override_act = -1; k->last_draw = -1;
+    k->hp = k->maxhp * (k->phase >= 3 ? WK_P3_FRAC : k->phase == 2 ? WK_P2_FRAC : 1.0f);
+    k->state = WS_IDLE; k->timer = 40; k->bonus = 0; k->ring_r = 0; k->override_act = -1; k->last_draw = -1;
+    for (int i = 0; i < MAXPROJ; i++) w->pr[i].alive = 0;
     k->b.x = 0; k->b.z = 0; k->b.y = WK_HOVER; memset(k->dmg_ring, 0, sizeof k->dmg_ring);
     for (int a = 0; a < WA_N; a++) k->age[a] = w->tick - 300;
     wick_refill_bag(w);

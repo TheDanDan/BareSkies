@@ -13,7 +13,7 @@
 #define GOFF 24
 #define MAXP 4
 #define MAXM 8
-#define MAXPROJ 12
+#define MAXPROJ 24
 #define TGT_WICK 100   // swing targets: mob index, TGT_WICK, TGT_AIR (whiff), -1 none
 #define TGT_AIR 99
 enum { EDIT_NONE, EDIT_PILLAR, EDIT_DIG, EDIT_BOX, EDIT_WALL };
@@ -47,8 +47,8 @@ typedef struct {
 // ---------- rules (1 = the design's fix is active) ----------
 typedef struct {
     int edit_lock;        // deck/stair refuse place and mine
-    int dmg_windows;      // Wick takes damage only in openings/stuns with hit caps (S2 E1)
-    int parry_forfeit;    // an early swing forfeits the Inhale parry
+    int dmg_windows;      // "armor": Keel Ram and airborne Skyfall deflect hits (off = they take damage)
+    int parry_forfeit;    // (v2 only, unused in v3)
     int anchor_limit;     // Hook anchors only deck floor and pillar faces up to +2 in the arena
     int skycatch_off;     // no sky-catch Hook in the arena
     int pending_hits;     // a wind-up running when you left still hits you
@@ -67,7 +67,11 @@ typedef struct {
 
 // ---------- design knobs the trainer may tune ----------
 typedef struct {
-    int wk_hp_base, wk_hp_per, wk_idle_p1, wk_idle_p2, wk_opening;
+    int wk_hp_base, wk_hp_per, wk_idle_p1, wk_idle_p2, wk_idle_p3, wk_opening;
+    int hug_t;            // Shove hug-meter threshold
+    int gust_n;           // charges per Gust Burst (solo)
+    int gust_bag;         // Gust Bursts per shuffle bag (every other move: 1)
+    int gust_fan;         // percent of the launch fan (0 = every charge launched straight at the target)
     int soup_credits;     // per attempt
     int idle_group_pct;
     int hook_cd;          // Hook cooldown on the deck (ticks; 0 = 60)
@@ -85,9 +89,10 @@ void cfg_default(Cfg *c);
 #define WMAX 480
 #define NX 8
 typedef struct { int type, nh; int8_t w[WMAX]; int8_t x[NX]; } Policy;
-// Wick: w[0..39] = 5 actions x 8 features (doc scorer, clamped -16..15), w[40..47] = glide-point scorer.
-#define WK_NW 48
-static inline int wick_glide_off(const Policy *p) { return p->type == AI_MLP ? ai_weight_count(AI_MLP, 1, p->nh) : 40; }
+// Wick: w[0..63] = 8 actions x 8 features (scorer, clamped -16..15), w[64..71] = glide-point scorer.
+#define WK_NA 8
+#define WK_NW (WK_NA * 8 + 8)
+static inline int wick_glide_off(const Policy *p) { return p->type == AI_MLP ? ai_weight_count(AI_MLP, 1, p->nh) : WK_NA * 8; }
 
 // ---------- entities ----------
 typedef struct { float x, y, z, vx, vy, vz, yaw, peak; int ground; } Body;
@@ -96,7 +101,8 @@ enum { K_DECKHAND, K_CAULKER, K_BOLTER, K_STOKER, K_NKIND };
 enum { MS_SEEK, MS_TELL, MS_ACTIVE, MS_RECOVER, MS_STUN, MS_HOME,
        MS_FROZEN, MS_GRACE, MS_OPEN, MS_DORMANT, MS_PRESSURE, MS_VENT };
 enum { A_SHOVE, A_GAFF, A_LUNGE, A_CHARGE, A_GORE, A_VOLLEY, A_PUFF,
-       A_GALE, A_UPDRAFT, A_DIVE, A_SCORCH, A_INHALE, A_NATK };
+       A_GUST, A_SHOVE_W, A_LINE, A_RING, A_RAM, A_UNDERTOW, A_SKYFALL, A_PINWHEEL, A_NATK };
+#define A_WK0 A_GUST
 #define SRC_VOID A_NATK
 #define SRC_FALL (A_NATK + 1)
 #define SRC_RETURN (A_NATK + 2)
@@ -125,9 +131,10 @@ typedef struct {
 
 typedef struct {
     float react, react_jit, miss, dodge, margin, stagger, parry, early_swing, cover, scorch_in,
-          updraft_in, bell_bait, hook_dodge, skycatch, soup_hp, greed, edge_care, panic, watch, smart;
+          updraft_in, bell_bait, hook_dodge, skycatch, soup_hp, greed, edge_care, panic, watch, smart,
+          hug_aware, jump, strafe, punish, armor_swing;
 } BotParams;
-#define BP_N 20
+#define BP_N 25
 
 typedef struct {
     int seen_seq[MAXM + 1], notice[MAXM + 1], rt[MAXM + 1];
@@ -139,11 +146,12 @@ typedef struct {
     float in_dx, in_dz, in_yaw; int in_sprint, in_jump, in_swing, in_hook, in_eat, in_edit, in_retreat, in_relog, in_creative;
     float hook_tx, hook_ty, hook_tz;
     int sky_at, sky_will, cstate;
+    int jump_at, proj_seen[MAXPROJ], proj_will[MAXPROJ], hug_est, out_until, side_seq, side_val;
 } BotState;
 
 enum { STRAT_HONEST, STRAT_PILLAR_UP, STRAT_DIG_DOWN, STRAT_BOX, STRAT_WALL, STRAT_VOID_HOP, STRAT_HOOK_PERCH,
        STRAT_HOOK_DODGE, STRAT_RESET_HEAL, STRAT_SUICIDE, STRAT_RELOG, STRAT_AUTOCLICK, STRAT_PARRY_SPAM,
-       STRAT_CAMP, STRAT_CREATIVE, STRAT_IDLE_ALT, STRAT_LATE_JOIN, STRAT_STARE, STRAT_HUG, STRAT_LEDGE, STRAT_NSTRAT };
+       STRAT_CAMP, STRAT_CREATIVE, STRAT_IDLE_ALT, STRAT_LATE_JOIN, STRAT_STARE, STRAT_HUG, STRAT_LEDGE, STRAT_NSTRAT, STRAT_TEST_STRAFE };
 
 typedef struct {
     int present, alive, roster, out_until_phase, idle;
@@ -160,7 +168,7 @@ typedef struct {
     int creative;
     int exited; float ex, ey, ez;  // pose kept for pending hits after leaving the volume
     float act_x, act_z; int act_tick, last_active;
-    int hug, away, perch;
+    int hug, away, perch, void_tick;
     int strat;
     int lifted, lift_hit, exited_seq, dead_at, present_ok, pending_heal, retreat_t, relog_at, was_roster;
     float hp_at_death, safe_x, safe_z;
@@ -171,32 +179,31 @@ typedef struct {
     int counted, staggers, parries, soups, deaths, falls, skycatches;
 } Player;
 
-typedef struct { int alive; float x, y, z, vx, vy, vz; int ttl, owner; float ox, oz; } Proj;
+typedef struct { int alive; float x, y, z, vx, vy, vz; int ttl, owner; float ox, oz; int kind, target, home, born; } Proj;   // kind 1 = Wick wind charge
 
-// Wick
-enum { WS_IDLE, WS_WIND, WS_RESOLVE, WS_OPEN_SINK, WS_OPEN, WS_STUN, WS_TRANSITION, WS_ASLEEP };
-enum { WA_GALE, WA_UPDRAFT, WA_DIVE, WA_SCORCH, WA_INHALE, WA_N };
+// Wick (v3)
+enum { WS_IDLE, WS_WIND, WS_RESOLVE, WS_RECOVER, WS_STUN, WS_TRANSITION };
+enum { WA_GUST, WA_SHOVE, WA_LINE, WA_RING, WA_RAM, WA_UNDERTOW, WA_SKYFALL, WA_PINWHEEL, WA_N };
 typedef struct {
     int active;
     float hp, maxhp;
     int phase;
     Body b;
-    int state, timer, act, seq, wind_start, wind_len;
+    int state, timer, act, seq, wind_start, wind_len, res_len, bonus;   // bonus: x1.5 damage window
     float px, pz, py, dirx, dirz, gx, gz;
     int target, last_target, same_target;
-    uint8_t bag; int last_draw;
+    uint8_t bag[WA_N]; int last_draw;
     int age[WA_N];
-    int immune_until;
-    int hits_left[MAXP], forfeit[MAXP];
-    int hitmask;
-    int override_act, override_tgt, last_hug_override;
+    int hitmask, hitbeat;
+    int override_act, override_tgt, chain_shove;
     int dmg_ring[100];
     int roster_n;
-    int nl; float lx[3], lz[3], ldx[3], ldz[3];   // group rule: extra Gale lanes / Updraft rings
-    int lifted_any, res_len, lift_open, stuck, forced, last_was_override;
-    float sx, sz, sy;
+    int nl; float lx[MAXP], lz[MAXP], ldx[MAXP], ldz[MAXP];  // Pressure Line: one per marked player
+    int shots_left, shot_next, shot_rr;
+    float sx, sz, sy, ring_r, pin_a;
+    int forced, last_was_override;
     // stats
-    int uses[WA_N], stuns_upd, stuns_bell, stuns_parry, openings, overrides;
+    int uses[WA_N], stuns_ram, stuns_bell, stuns_sky, overrides, deflects;
 } Wick;
 
 typedef struct {
@@ -241,6 +248,16 @@ void world_wick(World *w, uint64_t seed, int np, const BotParams *bp, const int 
 void world_mobs(World *w, uint64_t seed, const int *kinds, int nk, const BotParams *bp, int strat, Policy *const *mobpol);
 void world_step(World *w);
 void world_run(World *w);
+
+// Wick helpers shared with the bots
+int wick_armored(const Wick *k);
+int wick_tell_len(const World *w, int act);
+int wick_pin_beat(const World *w);
+float wick_sky_grow(const World *w);
+float wick_ram_speed(const World *w);
+int wick_gust_gap(const World *w);
+void wick_fire_charge(World *w, int ti);
+void wick_force(World *w, int act, int ti);
 
 // bots
 void bot_preset(BotParams *bp, int skill);

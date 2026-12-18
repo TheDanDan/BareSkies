@@ -112,66 +112,107 @@
 #define ST_PUFF_CD 100
 #define ST_PLAYER_KB 2.5f
 
-// ---------- Wick, the Sky Guardian ----------
-#define WK_HP_BASE 720       // TUNE
-#define WK_HP_PER 480        // TUNE
-#define WK_P2_FRAC 0.60f
-#define WK_P3_FRAC 0.20f
-#define WK_TRANSITION 40
-#define WK_HOVER 4.0f
+// ---------- Wick, the Sky Guardian (v3: arena-chosen kit, owner amendment #3) ----------
+// Always hittable except ARMORED moves (Keel Ram tell+charge, Skyfall while airborne) and the phase transition.
+// Phase 3 = phase 2 kit with tells and recoveries x0.7 (recovery min 6 t) and the listed speed-ups.
+#define WK_HP_BASE 2400      // TUNE
+#define WK_HP_PER 2000       // TUNE (per extra roster member)
+#define WK_P2_FRAC 0.66f
+#define WK_P3_FRAC 0.33f
+#define WK_TRANSITION 30     // invulnerable, glides to centre
+#define WK_HOVER 2.0f        // feet above floor: in sword reach
 #define WK_R 0.75f
-#define WK_H 3.0f
+#define WK_H 2.5f
 #define WK_LEASH 14.0f
-#define WK_IDLE_P1 30        // TUNE
-#define WK_IDLE_P2 20        // TUNE
-#define WK_GLIDE 0.3f        // 6 blocks/s
-#define WK_GLIDE_DIST 6.0f
-#define WK_OPEN_SINK 6
-#define WK_OPENING 36        // TUNE
-#define WK_OPEN_HITS 2
-#define WK_STUN_HITS 5
-#define WK_STUN_MULT 1.5f
-#define WK_STUN_IMMUNE 120
-#define WK_GALE_WIND_P1 26
-#define WK_GALE_WIND_P2 22
-#define WK_GALE_LEN 32.0f    // judge_sol: extended across the deck
-#define WK_GALE_HALF 1.25f
-#define WK_GALE_DMG 6
-#define WK_GALE_PUSH 0.85f   // per tick for 6 t
-#define WK_GALE_PUSH_T 6
-#define WK_UPD_WIND_P1 36
-#define WK_UPD_WIND_P2 30
-#define WK_UPD_R 2.0f
-#define WK_UPD_LIFT_T 10
-#define WK_UPD_FALL_T 40
-#define WK_UPD_DMG 4
-#define WK_UPD_STUN 60
-#define WK_DIVE_WIND_P1 24
-#define WK_DIVE_WIND_P2 20
-#define WK_DIVE_TRAVEL 14
-#define WK_DIVE_R 1.75f
-#define WK_DIVE_DMG 8
-#define WK_DIVE_STUN 80
-#define WK_DIVE_MOVED 2.0f
-#define WK_SCORCH_GLIDE 20
-#define WK_SCORCH_TELL 52
-#define WK_SCORCH_SAFE 5.0f
-#define WK_SCORCH_DMG 8
-#define WK_INH_WIND 50
-#define WK_INH_PARRY 16
-#define WK_INH_PULL 0.08f    // 1.6 blocks/s
-#define WK_INH_DMG 8
-#define WK_INH_STUN 100
-#define WK_HUG_R 5.0f
-#define WK_HUG_T 120
-#define WK_HUG_CLEAR 40
-#define WK_HUG_LIMIT 200
+#define WK_IDLE_P1 6         // TUNE: gap after a recovery, phase 1/2/3
+#define WK_IDLE_P2 5
+#define WK_IDLE_P3 4
+#define WK_GLIDE 0.20f       // drift speed (a sprint is 0.28)
+#define WK_GLIDE_DIST 5.0f
+#define WK_STUN_MULT 1.5f    // stuns and the Pinwheel opening: x1.5 damage, floored
+#define WK_P3_TELL 70        // percent
+#define WK_P3_REC 70
+#define WK_P3_REC_MIN 6
+// 1 Gust Burst (signature)
+#define WK_GUST_TELL 12
+#define WK_GUST_N 5
+#define WK_GUST_GAP 4        // P3 3
+#define WK_GUST_SPEED 0.70f  // blocks per tick
+#define WK_GUST_TURN 0.0873f // 5 deg/t
+#define WK_GUST_TURN3 0.1047f // P3: 6 deg/t (tuned down from the kit's 7: at 7 even perfect strafing ate 3 of 5)
+#define WK_GUST_HOME_T 20
+#define WK_GUST_LIFE 40
+#define WK_GUST_DMG 1
+#define WK_GUST_KB 2.5f
+#define WK_GUST_HIT 0.15f   // charge radius, as a vanilla wind charge (+0.3 player)
+#define WK_GUST_REC 12
+#define WK_MAX_CHARGES 10    // live wind charges per boss (2 bursts)
+// 2 Shove (anti-hug)
+#define WK_SHOVE_TELL 8
+#define WK_SHOVE_CHAIN 4     // Undertow follow-up tell
+#define WK_SHOVE_R 2.5f
+#define WK_SHOVE_DMG 3
+#define WK_SHOVE_KB 4.0f
+#define WK_SHOVE_REC 10
+#define WK_HUG_R 3.0f        // hug meter: +1/t within 3, -2/t outside
+#define WK_HUG_T 30          // TUNE: meter value that forces a Shove
+// 3 Pressure Line (anti-camp)
+#define WK_LINE_TELL 10
+#define WK_LINE_LEN 8.0f     // segment centred on the locked point
+#define WK_LINE_HALF 0.75f
+#define WK_LINE_DMG 2
+#define WK_LINE_KB 2.0f
+#define WK_LINE_REC 8
+// 4 Gale Ring
+#define WK_RING_TELL 12
+#define WK_RING_IN 3.0f
+#define WK_RING_OUT 6.0f
+#define WK_RING_DMG 2
+#define WK_RING_KB 2.0f
+#define WK_RING_REC 10
+// 5 Keel Ram (ARMORED)
+#define WK_RAM_TELL 16
+#define WK_RAM_LEN 10.0f
+#define WK_RAM_SPEED 0.6f    // P3 x1.3
+#define WK_RAM_HALF 1.05f
+#define WK_RAM_DMG 5
+#define WK_RAM_KB 6.0f
+#define WK_RAM_STUN 30
+#define WK_RAM_BELL 50       // ramming a pillar rings its bell: longer stun (once per pillar per phase)
+// 6 Undertow (phase 2+)
+#define WK_UND_TELL 10
+#define WK_UND_R 8.0f
+#define WK_UND_PULL 2.5f
+#define WK_UND_T 5
+#define WK_UND_REC 14
+// 7 Skyfall (phase 2+, ARMORED while airborne)
+#define WK_SKY_TELL 12
+#define WK_SKY_RISE 3.0f
+#define WK_SKY_GROW 0.5f     // blocks per tick (1 per 2 t; P3 1 per 1.5 t)
+#define WK_SKY_R 6.0f
+#define WK_SKY_H 0.9f        // feet below this when the ring passes: hit
+#define WK_SKY_DMG 4
+#define WK_SKY_KB 3.0f
+#define WK_SKY_STUN 20
+// 8 Pinwheel (phase 2+)
+#define WK_PIN_TELL 20
+#define WK_PIN_BEAT 10       // P3 7
+#define WK_PIN_BEATS 4
+#define WK_PIN_ARM 0.5f      // arm half-width; arms turn 90 deg per beat and strike on the beat
+#define WK_PIN_R0 1.2f       // arms span 1.2..5.5
+#define WK_PIN_R1 5.5f
+#define WK_PIN_H 0.9f
+#define WK_PIN_DMG 2
+#define WK_PIN_KB 2.0f
+#define WK_PIN_OPEN 12
+// perch / exits / soup
 #define WK_PERCH_Y 2.5f
 #define WK_PERCH_T 40
 #define WK_ELIGIBLE_T 160
-#define WK_RETURN_DMG 4
 #define WK_RETURN_SHIELD 20
-#define WK_SOUP_CREDITS 8    // per attempt (judge_sol)
+#define WK_VOID_DMG 3        // 3/6/12/24 in a streak (game rule, include/survival.h)
+#define WK_VOID_STREAK_T 2400
+#define WK_SOUP_CREDITS 2
 #define WK_SOUP_CD 400
 #define WK_SOUP_HEAL 8
 #define WK_SOUP_EAT 32

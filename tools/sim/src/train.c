@@ -28,19 +28,23 @@ static int NTHREADS = 12;
 static int mob_nw(const Policy *p) { return ai_weight_count(p->type, MA_N, p->nh); }
 static int wick_nw(const Policy *p) { return p->type == AI_MLP ? ai_weight_count(AI_MLP, 1, p->nh) + 8 : WK_NW; }
 
-// docs starting weights (A_final §8.4, Dive f3 = -2 per judge_opus 4.C)
-static const int8_t WICK_DOC[5][8] = {
-    {6, 9, 3, -8, 2, -2, 0, 1},   // Gale
-    {-5, 0, 2, 6, 2, 0, -8, 4},   // Updraft
-    {4, -2, -3, -2, 2, 3, -6, 2}, // Dive
-    {7, 2, 4, 5, 2, -3, 0, 5},    // Scorch
-    {3, 5, 5, -7, 2, -4, 0, 6},   // Inhale
+// v3 hand-set starting weights. Features: 0 distance/2, 1 near rim, 2 others near target, 3 target in cover,
+// 4 ticks since this move/10, 5 target HP missing, 6 target speed, 7 damage Wick took recently.
+static const int8_t WICK_DOC[WK_NA][8] = {
+    {6, 2, 0, -8, 2, 0, -4, 0},   // Gust Burst: at range, standing still
+    {-6, 2, 3, 0, 2, 0, 0, 4},    // Shove: close
+    {4, 0, 0, -8, 2, 0, -8, 0},   // Pressure Line: far and still (anti-camp)
+    {-2, 3, 2, 0, 2, 0, 0, 3},    // Gale Ring: mid range
+    {3, 4, 0, -4, 2, 2, 0, 2},    // Keel Ram: rim knockback
+    {0, 0, 2, -8, 2, 0, 0, 3},    // Undertow
+    {-4, 2, 3, 0, 2, 0, 0, 4},    // Skyfall
+    {-4, 0, 3, 0, 2, 0, 0, 3},    // Pinwheel
 };
 
 static void wick_init(Policy *p, int type, Rng *r) {
     memset(p, 0, sizeof *p);
     p->type = type;
-    if (type == AI_SCORER) { for (int a = 0; a < 5; a++) for (int f = 0; f < 8; f++) p->w[a * 8 + f] = WICK_DOC[a][f]; return; }
+    if (type == AI_SCORER) { for (int a = 0; a < WK_NA; a++) for (int f = 0; f < 8; f++) p->w[a * 8 + f] = WICK_DOC[a][f]; return; }
     p->nh = 16;
     int n = ai_weight_count(AI_MLP, 1, 16);
     for (int i = 0; i < n; i++) p->w[i] = (int8_t)lrintf(rng_n(r) * 16);
@@ -115,7 +119,7 @@ static void run_job(Job *j) {
         j->dealt += w->p[i].dealt; j->parries += w->p[i].parries;
     }
     j->edits_refused = w->ar.edits_refused; j->edits_tried = w->ar.edits_tried;
-    j->bell = w->wk.stuns_bell; j->upd = w->wk.stuns_upd; j->parry_stuns = w->wk.stuns_parry; j->overrides = w->wk.overrides;
+    j->bell = w->wk.stuns_bell; j->upd = w->wk.stuns_sky; j->parry_stuns = w->wk.stuns_ram; j->overrides = w->wk.overrides;
     memcpy(j->wick_uses, w->wk.uses, sizeof j->wick_uses);
     free(w);
 }
@@ -154,7 +158,7 @@ static void job_mobs(Job *j, uint64_t seed, int skill, Policy *mp, int nk, const
 // ---------------- stats ----------------
 typedef struct {
     int n; float win, mins, hp, timeout, edge_share, falls, staggers, parries, bell, upd, parry_stuns;
-    float killed_mobs, despawned, first_win, att_win, att_mins, dmg;
+    float killed_mobs, despawned, first_win, att_win, att_mins, dmg, prog, secs;
     int uses[A_NATK]; float dmg_by[NSRC];
 } Stats;
 
@@ -175,10 +179,11 @@ static void stats_of(Job *jobs, int n, Stats *s) {
         s->falls += r->void_events; s->staggers += r->staggers; s->parries += j->parries;
         s->bell += j->bell; s->upd += j->upd; s->parry_stuns += j->parry_stuns;
         s->killed_mobs += r->mobs_killed; s->despawned += r->mobs_despawned;
+        s->prog += 1 - r->wick_frac; s->secs += r->first_ticks / (float)TPS;
         for (int a = 0; a < A_NATK; a++) s->uses[a] += r->uses[a];
         for (int k = 0; k < NSRC; k++) { s->dmg_by[k] += j->dmg_by[k]; s->dmg += j->dmg_by[k] / j->np; }
     }
-    s->dmg /= n;
+    s->dmg /= n; s->prog /= n; s->secs /= n;
     s->mins = nw ? s->mins / nw : 0; s->hp = nw ? s->hp / nw : 0;
     s->att_mins = naw ? s->att_mins / naw : 0; s->att_win /= n;
     s->win /= n; s->timeout /= n; s->falls /= n; s->staggers /= n; s->parries /= n;
@@ -219,13 +224,13 @@ static float wick_score(const Job *j) {
     const Result *r = &j->res;
     float s = r->first_win ? 0 : 1.0f;
     s += 0.5f * (1 - r->first_end_hp / 20);
-    float prog = (1 - r->wick_frac) / (1 - WK_P3_FRAC);
+    float prog = 1 - r->wick_frac;
     s += 0.4f * (1 - clampf_(prog));
     return s;
 }
 float clampf_(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
-static int wick_lim(const Policy *p, int i) { (void)p; return i < 40 ? 16 : 16; }
+static int wick_lim(const Policy *p, int i) { (void)p; (void)i; return 16; }
 
 static void train_wick(int gens, const char *out, int resume) {
     Rng r = {4242};
@@ -370,11 +375,12 @@ static void train_mobs(int gens, const char *out, int resume) {
 
 // ---------------- reports ----------------
 static const char *SKILL[3] = {"novice", "intermediate", "expert"};
-static const char *ATKN[A_NATK] = {"shove", "gaff", "lunge", "charge", "gore", "volley", "puff", "gale", "updraft", "dive", "scorch", "inhale"};
+static const char *ATKN[A_NATK] = {"shove", "gaff", "lunge", "charge", "gore", "volley", "puff",
+    "Gust Burst", "Shove", "Pressure Line", "Gale Ring", "Keel Ram", "Undertow", "Skyfall", "Pinwheel"};
 
 static void report_wick(const Policy *wp, int n) {
     printf("\n### Wick, attempt 1 (fresh from Phase 1), held-out seeds, %d fights per row\n\n", n);
-    printf("| players | skill | win %% (reach 20%%) | win %% per player-equivalent | winning fight min | end HP of winners | win within 3 attempts %% | parries/fight | bell stuns/fight | updraft stuns/fight | falls/fight |\n");
+    printf("| players | skill | win %% | winning fight min | end HP of winners | win within 3 attempts %% | ram stuns/fight | bell stuns/fight | skyfall stuns/fight | falls/fight | dmg taken/player |\n");
     printf("|---|---|---|---|---|---|---|---|---|---|---|\n");
     int save_att = CFG.k.max_attempts;
     for (int np = 1; np <= 4; np++)
@@ -382,16 +388,16 @@ static void report_wick(const Policy *wp, int n) {
             if (np > 1 && skill == 0) continue;
             CFG.k.max_attempts = 3;
             Stats s; eval_wick(wp, skill, np, n, HELDOUT + np * 100000 + skill * 10000, &s);
-            printf("| %d | %s | %.1f | %.1f | %.2f | %.1f | %.1f | %.2f | %.2f | %.2f | %.2f |\n", np, SKILL[skill], s.win * 100,
-                   s.win * 100, s.mins, s.hp, s.att_win * 100, s.parries, s.bell, s.upd, s.falls);
+            printf("| %d | %s | %.1f | %.2f | %.1f | %.1f | %.2f | %.2f | %.2f | %.2f | %.1f |\n", np, SKILL[skill], s.win * 100,
+                   s.mins, s.hp, s.att_win * 100, s.parry_stuns, s.bell, s.upd, s.falls, s.dmg);
             if (np == 1 && skill == 2) {
-                int tot = 0; for (int a = A_GALE; a <= A_INHALE; a++) tot += s.uses[a];
-                float dt = 0; for (int k = A_GALE; k < NSRC; k++) dt += s.dmg_by[k];
+                int tot = 0; for (int a = A_WK0; a < A_NATK; a++) tot += s.uses[a];
+                float dt = 0; for (int k = A_WK0; k < NSRC; k++) dt += s.dmg_by[k];
                 printf("\n_Expert solo: attack mix_ ");
-                for (int a = A_GALE; a <= A_INHALE; a++) printf("%s %.0f%%  ", ATKN[a], 100.0f * s.uses[a] / (tot ? tot : 1));
+                for (int a = A_WK0; a < A_NATK; a++) printf("%s %.0f%%  ", ATKN[a], 100.0f * s.uses[a] / (tot ? tot : 1));
                 printf(" _damage taken by source_ ");
-                for (int k = A_GALE; k < NSRC; k++) if (s.dmg_by[k] > 0) printf("%s %.0f%%  ", k < A_NATK ? ATKN[k] : (k == SRC_RETURN ? "fall-return" : "void"), 100 * s.dmg_by[k] / dt);
-                printf("\n\n| players | skill | win %% (reach 20%%) | win %% per player-equivalent | winning fight min | end HP of winners | win within 3 attempts %% | parries/fight | bell stuns/fight | updraft stuns/fight | falls/fight |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
+                for (int k = A_WK0; k < NSRC; k++) if (s.dmg_by[k] > 0) printf("%s %.0f%%  ", k < A_NATK ? ATKN[k] : (k == SRC_RETURN ? "fall-return" : "void"), 100 * s.dmg_by[k] / dt);
+                printf("\n\n| players | skill | win %% | winning fight min | end HP of winners | win within 3 attempts %% | ram stuns/fight | bell stuns/fight | skyfall stuns/fight | falls/fight | dmg taken/player |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
             }
         }
     CFG.k.max_attempts = save_att;
@@ -449,7 +455,7 @@ static void tune(const Policy *wp) {
 // ---------------- cheese suite ----------------
 static const char *STRATN[STRAT_NSTRAT] = {"honest", "pillar up", "dig down", "box in", "wall Wick off", "void hop / lip",
     "Hook onto pillar top", "Hook out of every attack", "retreat to heal (leash reset)", "die on purpose", "relog to heal (E3)",
-    "autoclicker (20 cps)", "parry spam", "camp / out-range", "/gamemode creative (E2)", "idle alt soaking", "late joiner",
+    "autoclicker (20 cps)", "armor spam (swing through Keel Ram / Skyfall)", "camp / out-range", "/gamemode creative (E2)", "idle alt soaking", "late joiner",
     "stare at Caulker", "hug Stoker", "ledge out of reach"};
 
 typedef struct { int strat; int rule_off; const char *rule; int np; } CheeseCase;
@@ -538,8 +544,8 @@ static void cheese_suite(const Policy *wp, Policy *mp, int n) {
     cheese_wick_row(wp, STRAT_RESET_HEAL, "roster_fixed", n, &hon, 1, 0);
     cheese_wick_row(wp, STRAT_SUICIDE, "roster_fixed", n, &hon, 1, 0);
     cheese_wick_row(wp, STRAT_RELOG, "health_persist", n, &hon, 1, 0);
-    cheese_wick_row(wp, STRAT_AUTOCLICK, "dmg_windows", n, &hon, 1, 0);
-    cheese_wick_row(wp, STRAT_PARRY_SPAM, "parry_forfeit", n, &hon, 1, 0);
+    cheese_wick_row(wp, STRAT_AUTOCLICK, "counted_gate", n, &hon, 1, 0);
+    cheese_wick_row(wp, STRAT_PARRY_SPAM, "dmg_windows", n, &hon, 1, 0);
     cheese_wick_row(wp, STRAT_CAMP, 0, n, &hon, 1, 0);
     cheese_wick_row(wp, STRAT_CREATIVE, "fight_lock", n, &hon, 1, 0);
     // co-op abuse rows compare against an honest pair
@@ -620,8 +626,8 @@ static void export_header(const Policy *wp, const Policy *mp, const char *fn) {
     int total = 0;
     fprintf(f, "// Generated by tools/sim (bs export). Do not edit by hand.\n");
     fprintf(f, "// BareSkies tactician tables: int8, integer-only inference, no malloc, no floats.\n");
-    fprintf(f, "// Knobs used for training: wk_hp_base=%d wk_hp_per=%d wk_opening=%d wk_idle_p1=%d wk_idle_p2=%d soup_credits=%d\n",
-            CFG.k.wk_hp_base, CFG.k.wk_hp_per, CFG.k.wk_opening, CFG.k.wk_idle_p1, CFG.k.wk_idle_p2, CFG.k.soup_credits);
+    fprintf(f, "// Knobs used for training: wk_hp_base=%d wk_hp_per=%d wk_idle=%d/%d/%d hug_t=%d gust_n=%d soup_credits=%d\n",
+            CFG.k.wk_hp_base, CFG.k.wk_hp_per, CFG.k.wk_idle_p1, CFG.k.wk_idle_p2, CFG.k.wk_idle_p3, CFG.k.hug_t, CFG.k.gust_n, CFG.k.soup_credits);
     fprintf(f, "#ifndef BS_AI_WEIGHTS_H\n#define BS_AI_WEIGHTS_H\n#include <stdint.h>\n\n");
     fprintf(f, "#define AI_NF 16\n#define AI_NROW 2\n#define AI_SCORER 0\n#define AI_MLP 1\n\n");
     for (int k = 0; k < 4; k++) {
@@ -633,14 +639,16 @@ static void export_header(const Policy *wp, const Policy *mp, const char *fn) {
         for (int i = 0; i < nw; i++) fprintf(f, "%s%4d,%s", i % 16 == 0 ? "    " : "", p->w[i], i % 16 == 15 || i == nw - 1 ? "\n" : "");
         fprintf(f, "};\n\n");
     }
-    fprintf(f, "// Wick: PICK scorer, score(a, t) = sum_f wick_w[a][f] * x_f(t) + (rng & 31), features 0..15 (A_final 8.4,\n");
-    fprintf(f, "// judge_opus 4.C), plus 8 glide-point weights (0 = the docs' compass rule).\n");
-    fprintf(f, "static const int8_t wick_w[5][8] = {\n");
-    for (int a = 0; a < 5; a++) { fprintf(f, "    {"); for (int q = 0; q < 8; q++) fprintf(f, "%d%s", wp->w[a * 8 + q], q < 7 ? ", " : ""); fprintf(f, "},\n"); }
+    fprintf(f, "// Wick v3: PICK scorer over the 8-move kit (0 Gust Burst, 1 Shove, 2 Pressure Line, 3 Gale Ring, 4 Keel Ram,\n");
+    fprintf(f, "// 5 Undertow, 6 Skyfall, 7 Pinwheel; 5-7 from phase 2), score(a, t) = sum_f wick_w[a][f] * x_f(t) + (rng & 31),\n");
+    fprintf(f, "// features 0..15: distance/2, near rim, others near, in cover, age/10, HP missing, target speed, recent damage.\n");
+    fprintf(f, "// Picks draw from a shuffle bag (Gust Burst x2, every other phase move x1) with range gates; plus 8 glide-point weights.\n");
+    fprintf(f, "static const int8_t wick_w[%d][8] = {\n", WK_NA);
+    for (int a = 0; a < WK_NA; a++) { fprintf(f, "    {"); for (int q = 0; q < 8; q++) fprintf(f, "%d%s", wp->w[a * 8 + q], q < 7 ? ", " : ""); fprintf(f, "},\n"); }
     fprintf(f, "};\nstatic const int8_t wick_glide_w[8] = {");
-    for (int q = 0; q < 8; q++) fprintf(f, "%d%s", wp->w[40 + q], q < 7 ? ", " : "");
+    for (int q = 0; q < 8; q++) fprintf(f, "%d%s", wp->w[WK_NA * 8 + q], q < 7 ? ", " : "");
     fprintf(f, "};\n\n");
-    total += 48;
+    total += WK_NW;
     fprintf(f, "#define AI_TOTAL_BYTES %d\n\n", total);
     fprintf(f,
         "static inline int16_t wick_score(int act, const uint8_t x[8], uint32_t rnd) {\n"
@@ -684,15 +692,26 @@ static void replay(const char *fn, int wick, uint64_t seed, int skill) {
     BotParams b[MAXP]; for (int i = 0; i < MAXP; i++) bot_preset(&b[i], skill);
     if (wick) { load_wick(fn, &wp); world_wick(&w, seed, 1, b, 0, &wp); }
     else { load_mobs(fn, mp); Policy *cp[K_NKIND] = {&mp[0], &mp[1], &mp[2], &mp[3]}; world_mobs(&w, seed, MIXES[seed % 4], 3, b, 0, cp); }
-    static const char *WS[8] = {"idle", "WIND", "resolve", "sink", "OPEN", "STUN", "transition", "asleep"};
-    static const char *WA[5] = {"gale", "updraft", "dive", "scorch", "inhale"};
+    static const char *WS[6] = {"idle", "TELL", "active", "recover", "STUN", "transition"};
+    static const char *WA[WK_NA] = {"gust", "shove", "line", "ring", "ram", "undertow", "skyfall", "pinwheel"};
+    float dprev[NSRC] = {0};
     while (!w.res.done) {
         world_step(&w);
-        if (w.tick % 10) continue;
+        if (getenv("BS_HITS")) {   // print only damage events with their source and context
+            for (int q = 0; q < NSRC; q++) if (w.p[0].dmg_from[q] != dprev[q]) {
+                printf("t=%5.1fs HIT %-13s %.0f -> hp %.0f  P(%.1f,%.1f) r=%.1f dW=%.1f hug %d | Wick %s %s P%d\n", w.tick / 20.0f, q < A_NATK ? ATKN[q] : "void", w.p[0].dmg_from[q] - dprev[q], w.p[0].hp,
+                       w.p[0].b.x, w.p[0].b.z, sqrtf(w.p[0].b.x * w.p[0].b.x + w.p[0].b.z * w.p[0].b.z), dist2d(w.p[0].b.x, w.p[0].b.z, w.wk.b.x, w.wk.b.z), w.p[0].hug,
+                       WS[w.wk.state], WA[w.wk.act], w.wk.phase);
+                dprev[q] = w.p[0].dmg_from[q];
+            }
+            continue;
+        }
+        if (w.tick % (getenv("BS_EVERY") ? atoi(getenv("BS_EVERY")) : 10)) continue;
         printf("t=%5.1fs P(%.1f,%.1f,%.1f) hp %.0f", w.tick / 20.0f, w.p[0].b.x, w.p[0].b.z, w.p[0].b.y, w.p[0].hp);
         if (wick) printf(" | Wick(%.1f,%.1f,%.1f) %.0f/%.0f P%d %s %s", w.wk.b.x, w.wk.b.z, w.wk.b.y, w.wk.hp, w.wk.maxhp, w.wk.phase, WS[w.wk.state],
                          w.wk.state == WS_WIND || w.wk.state == WS_RESOLVE ? WA[w.wk.act] : "");
         for (int i = 0; i < w.nm; i++) if (w.m[i].alive) printf(" | %c(%.1f,%.1f) %.0f st%d", "DCBS"[w.m[i].kind], w.m[i].b.x, w.m[i].b.z, w.m[i].hp, w.m[i].state);
+        if (wick) for (int q = 0; q < MAXPROJ; q++) if (w.pr[q].alive && w.pr[q].kind == 1) printf(" *(%.1f,%.1f,%.1f)", w.pr[q].x, w.pr[q].z, w.pr[q].y);
         printf("\n");
     }
     printf("winner %d at %.1fs\n", w.res.winner, w.res.ticks / 20.0f);
@@ -707,7 +726,7 @@ static void apply_overrides(void) {
         if (!eq) continue;
         *eq = 0; int v = atoi(eq + 1);
 #define K(x) if (!strcmp(tok, #x)) CFG.k.x = v;
-        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_opening) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra) K(hook_cd)
+        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_idle_p3) K(hug_t) K(gust_n) K(gust_fan) K(gust_bag) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra) K(hook_cd)
 #undef K
         set_rule(tok, v);
     }
@@ -732,7 +751,15 @@ int main(int argc, char **argv) {
         Policy p; load_wick(argv[2], &p); int n = argc > 3 ? atoi(argv[3]) : 400;
         for (int np = 1; np <= 2; np++) for (int s = 0; s < 3; s++) {
             Stats st; eval_wick(&p, s, np, n, HELDOUT + np * 100000 + s * 10000, &st);
-            printf("np %d %-12s win %.3f  min %.2f  endhp %.1f  parries %.2f bell %.2f upd %.2f timeout %.2f\n", np, SKILL[s], st.win, st.mins, st.hp, st.parries, st.bell, st.upd, st.timeout);
+            printf("np %d %-12s win %.3f  prog %.2f  secs %.0f  min %.2f  endhp %.1f  dmg %.1f falls %.2f ram %.2f bell %.2f sky %.2f timeout %.2f\n", np, SKILL[s], st.win, st.prog, st.secs, st.mins, st.hp, st.dmg, st.falls, st.parry_stuns, st.bell, st.upd, st.timeout);
+            if (np == 1 && s == 2) {
+                int tot = 0; for (int a = A_WK0; a < A_NATK; a++) tot += st.uses[a];
+                float dt = 0; for (int q = A_WK0; q < NSRC; q++) dt += st.dmg_by[q];
+                printf("   mix:"); for (int a = A_WK0; a < A_NATK; a++) printf(" %s %.0f%%", ATKN[a], 100.0f * st.uses[a] / (tot ? tot : 1));
+                printf("\n   dmg:"); for (int q = A_WK0; q < NSRC; q++) if (st.dmg_by[q] > 0) printf(" %s %.0f%%", q < A_NATK ? ATKN[q] : (q == SRC_RETURN ? "void-return" : "void"), 100 * st.dmg_by[q] / dt);
+                printf("\n   dmg/use:"); for (int a = A_WK0; a < A_NATK; a++) printf(" %s %.2f", ATKN[a], st.uses[a] ? st.dmg_by[a] / st.uses[a] : 0);
+                printf("\n");
+            }
         }
     } else if (!strcmp(cmd, "tune") && argc >= 3) { Policy p; load_wick(argv[2], &p); tune(&p); }
     else if (!strcmp(cmd, "report") && argc >= 4) {
@@ -748,6 +775,89 @@ int main(int argc, char **argv) {
         cheese_suite(&wp, mp, n);
     } else if (!strcmp(cmd, "export") && argc >= 5) {
         Policy wp, mp[K_NKIND]; load_wick(argv[2], &wp); load_mobs(argv[3], mp); export_header(&wp, mp, argv[4]);
+    } else if (!strcmp(cmd, "movetest")) {   // each move vs each bot skill, Wick frozen at the centre, damage per use
+        static World w; Policy wp; Rng rr = {3}; wick_init(&wp, AI_SCORER, &rr);
+        int phase = argc > 2 ? atoi(argv[2]) : 2, n = 300;
+        float dists[4] = {2.5f, 3.4f, 5.5f, 9.0f};
+        printf("phase %d: damage taken per use (falls in brackets)\n%-14s", phase, "move");
+        for (int sk = 0; sk < 3; sk++) for (int di = 0; di < 4; di++) printf(" %c@%.1f", "NIE"[sk], dists[di]);
+        printf("\n");
+        for (int a = 0; a < WA_N; a++) {
+            printf("%-14s", ATKN[A_WK0 + a]);
+            for (int sk = 0; sk < 3; sk++) for (int di = 0; di < 4; di++) {
+                float dmg = 0; int falls = 0;
+                for (int f = 0; f < n; f++) {
+                    BotParams b; bot_preset(&b, sk);
+                    world_wick(&w, 5000 + f, 1, &b, 0, &wp);
+                    Wick *k = &w.wk; k->phase = phase; k->b.x = 0; k->b.z = 0;
+                    float th = f * 0.731f; w.p[0].b.x = cosf(th) * dists[di]; w.p[0].b.z = sinf(th) * dists[di];
+                    w.p[0].b.yaw = atan2f(-w.p[0].b.z, -w.p[0].b.x);
+                    for (int s2 = 0; s2 < 8; s2++) { k->state = WS_IDLE; k->timer = 100; world_step(&w); }   // settle
+                    w.p[0].b.x = cosf(th) * dists[di]; w.p[0].b.z = sinf(th) * dists[di];
+                    float hp0 = w.p[0].hp; int f0 = w.p[0].falls;
+                    wick_force(&w, a, 0);
+                    const char *dbg = getenv("BS_MDBG");   // "act,skill,distidx,fight"
+                    int da = -1, ds = -1, dd2 = -1, df = -1;
+                    if (dbg) sscanf(dbg, "%d,%d,%d,%d", &da, &ds, &dd2, &df);
+                    for (int s2 = 0; s2 < 200; s2++) {
+                        world_step(&w);
+                        if (a == da && sk == ds && di == dd2 && f == df)
+                            fprintf(stderr, "t%d st%d tm%d P(%.2f,%.2f,%.2f) in(%.2f,%.2f j%d) hp %.0f | W(%.2f,%.2f,%.1f) dir(%.2f,%.2f) ring %.1f pin %.2f\n", s2, k->state, k->timer,
+                                    w.p[0].b.x, w.p[0].b.z, w.p[0].b.y, w.p[0].s.in_dx, w.p[0].s.in_dz, w.p[0].s.in_jump, w.p[0].hp, k->b.x, k->b.z, k->b.y, k->dirx, k->dirz, k->ring_r, k->pin_a);
+                        if (k->state == WS_IDLE || w.res.done) break;
+                    }
+                    for (int s2 = 0; s2 < 30; s2++) { k->state = WS_IDLE; k->timer = 100; world_step(&w); }   // charges land
+                    dmg += hp0 - w.p[0].hp; falls += w.p[0].falls - f0;
+                }
+                printf(" %5.2f", dmg / n);
+                if (falls) printf("(%.2f)", (float)falls / n);
+            }
+            printf("\n");
+        }
+    } else if (!strcmp(cmd, "gusttest")) {   // hit rate of one Gust Burst vs a strafing / juking / standing player
+        static World w; Policy wp; Rng rr = {3}; wick_init(&wp, AI_SCORER, &rr);
+        float jukes[3] = {0, 2.0f, 3.0f};
+        for (int mode = -1; mode < 3; mode++) for (int dd = 4; dd <= 12; dd += 4) {
+            int hits = 0, n = 200;
+            for (int f = 0; f < n; f++) {
+                BotParams b; bot_preset(&b, 2); b.dodge = mode < 0 ? -1 : 1; b.strafe = mode < 0 ? 0 : jukes[mode];
+                int st = STRAT_TEST_STRAFE;
+                world_wick(&w, 77 + f, 1, &b, &st, &wp);
+                w.wk.state = WS_TRANSITION; w.wk.timer = 100000; w.wk.b.x = 0; w.wk.b.z = 0; if (getenv("BS_PH")) w.wk.phase = atoi(getenv("BS_PH"));
+                float th = f * 0.37f; w.p[0].b.x = cosf(th) * dd; w.p[0].b.z = sinf(th) * dd;
+                w.p[0].s.strafe_dir = (f & 1) ? 1 : -1;
+                for (int s2 = 0; s2 < 5 * WK_GUST_GAP + 40; s2++) {
+                    if (s2 % WK_GUST_GAP == 0 && s2 < 5 * WK_GUST_GAP) wick_fire_charge(&w, 0);
+                    w.wk.b.x = 0; w.wk.b.z = 0;
+                    world_step(&w);
+                }
+                hits += (int)lrintf(w.p[0].dmg_from[A_GUST] / WK_GUST_DMG);
+            }
+            printf("%s d=%2d  hits/burst %.2f\n", mode < 0 ? "stand     " : mode == 0 ? "strafe    " : mode == 1 ? "juke@2.0  " : "juke@3.0  ", dd, (float)hits / n);
+        }
+        for (int sk = 0; sk < 3; sk++) for (int dd = 4; dd <= 12; dd += 4) {   // the real bots, Wick frozen in a Gust Burst
+            int hits = 0, n = 200;
+            for (int f = 0; f < n; f++) {
+                BotParams b; bot_preset(&b, sk);
+                world_wick(&w, 99 + f, 1, &b, 0, &wp);
+                Wick *k = &w.wk; k->b.x = 0; k->b.z = 0; if (getenv("BS_PH")) k->phase = atoi(getenv("BS_PH"));
+                float th = f * 0.37f; w.p[0].b.x = cosf(th) * dd; w.p[0].b.z = sinf(th) * dd;
+                k->act = WA_GUST; k->target = 0; k->seq++; k->state = WS_RESOLVE; k->wind_start = w.tick - 12 + 1; k->wind_len = 12; k->timer = 0;
+                k->shots_left = 0; k->res_len = 100000;
+                for (int s2 = 0; s2 < 5 * WK_GUST_GAP + 40; s2++) {
+                    if (s2 % WK_GUST_GAP == 0 && s2 < 5 * WK_GUST_GAP) wick_fire_charge(&w, 0);
+                    k->state = WS_RESOLVE; k->timer = 1; k->b.x = 0; k->b.z = 0; k->ring_r = 0;
+                    world_step(&w);
+                    if (getenv("BS_GDBG") && f == atoi(getenv("BS_GDBG")) && sk == 2 && dd == 8) {
+                        printf("t%d P(%.2f,%.2f) v(%.2f,%.2f) in(%.2f,%.2f s%d sw%d) hp %.0f", s2, w.p[0].b.x, w.p[0].b.z, w.p[0].b.vx, w.p[0].b.vz, w.p[0].s.in_dx, w.p[0].s.in_dz, w.p[0].s.in_sprint, w.p[0].s.in_swing, w.p[0].hp);
+                        for (int q = 0; q < MAXPROJ; q++) if (w.pr[q].alive && w.pr[q].kind == 1) printf(" *(%.1f,%.1f)", w.pr[q].x, w.pr[q].z);
+                        printf("\n");
+                    }
+                }
+                hits += (int)lrintf(w.p[0].dmg_from[A_GUST] / WK_GUST_DMG);
+            }
+            printf("bot %-12s d=%2d  hits/burst %.2f\n", SKILL[sk], dd, (float)hits / n);
+        }
     } else if (!strcmp(cmd, "replay") && argc >= 6) {
         replay(argv[2], !strcmp(argv[3], "wick"), strtoull(argv[4], 0, 10), atoi(argv[5]));
     } else { fprintf(stderr, "bad command\n"); return 1; }
