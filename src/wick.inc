@@ -101,7 +101,7 @@ static bool wk_section(int cx,int sy,int cz,uint16_t *out) {
     int dx=cx*16-wk.cx, dz=cz*16-wk.cz;
     if (sy<11 || sy>14 || dx>20 || dx<-35 || dz<-35 || dz>59) return false;
     if (dz>19 || sy<13) {
-        if (dx>3 || dx<-18 || dz<0 || dz+15<236-16*sy || dz>246-16*sy) return false;
+        if (dx>3 || dx<-18 || dz<0 || dz+15<224-16*sy || dz>246-16*sy) return false;
     }
     if (out) for (int z=0;z<16;z++) for (int x=0;x<16;x++) {
         int a=dx+x,b=dz+z;
