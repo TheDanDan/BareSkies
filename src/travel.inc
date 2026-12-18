@@ -8,8 +8,8 @@
 typedef struct { int16_t x, y, z; } ledge_t;
 typedef struct {
     ledge_t back, goal;
-    uint8_t gasp, ride, cue, regen, gust;
-    bool airborne, measured;
+    uint8_t gasp, ride, cue, regen;
+    uint8_t airborne:1, measured:1, gust:6;
 } flight_t;
 static flight_t travel[MAX_CONNS];
 
@@ -61,8 +61,8 @@ static void travel_to(int c, ledge_t a) {
 static bool travel_locked(int c) {
     conn_t *p = &s_conn[c];
     return !p->in_world || !p->life.health || p->awaiting_tp || p->closing ||
-        wick_active(c) || story_trial(c) || p->y >= 220 ||
-        !(fabs(p->x) < WORLD_LIMIT && fabs(p->z) < WORLD_LIMIT && p->y >= VOID_Y) ||
+        wick_active(c) || story_trial(c) ||
+        !(fabs(p->x) < WORLD_LIMIT && fabs(p->z) < WORLD_LIMIT && p->y >= VOID_Y && p->y < WORLD_HEIGHT) ||
         wick_protected(floor(p->x),floor(p->y)-1,floor(p->z));
 }
 
@@ -95,7 +95,8 @@ static bool travel_hitch(int c, ledge_t from, ledge_t to) {
     story_t *s = &g_game.story;
     if (s->hitch || !(s->voices & (s->voices-1)) || s->ritual || !from.y) return false;
     ledge_t mid = {(from.x+to.x)>>1, from.y, (from.z+to.z)>>1};
-    if (mid.y < 32 || world_surface_y(mid.x,mid.z) >= 0 || !travel_safe(to)) return false;
+    if (mid.y < 32 || (from.x-to.x)*(from.x-to.x)+(from.z-to.z)*(from.z-to.z) < 25 ||
+        world_surface_y(mid.x,mid.z) >= 0 || !travel_safe(to)) return false;
     for (int i = 0; i <= 24; ++i)
         if (travel_solid(mid.x,mid.y+2-i,mid.z)) return false;
     s->hitch = 1;
@@ -135,10 +136,11 @@ static bool travel_rescue(int c, ledge_t at) {
     }
     for (int j = 0; j < MAX_CONNS; ++j) {
         conn_t *q = &s_conn[j];
-        if (j == c || !q->in_world || !q->sneaking || travel_locked(j) || travel[j].gasp) continue;
+        if (j == c || !q->sneaking || travel[j].gasp || travel_locked(j)) continue;
         ledge_t back = travel[c].back;
         if (travel_near(at,floor(q->x),floor(q->y),floor(q->z)) &&
-            s_conn[c].life.grounded && travel_safe(back) &&
+            s_conn[c].life.grounded && travel_safe(back) && travel_near(back,
+                floor(s_conn[c].x),floor(s_conn[c].y)-1,floor(s_conn[c].z)) &&
             combat_los(back.x*FP+128,back.y*FP+640,back.z*FP+128,
                        q->x*FP,q->y*FP+FP,q->z*FP)) {
             travel_to(j,back);
@@ -259,7 +261,6 @@ static void travel_coast(int c, bool launch, bool grace) {
         if (launch && ok && (p->light || grace)) {
             f->goal = a;
             f->ride = 160;
-            p->life.safe_fall = true;
             // A sprint alone covers ~17 blocks at 0.012 gravity. Give the
             // takeoff a horizontal impulse for the longer measured gaps.
             if (i > 16 || !p->light) player_velocity(c, dx*i/22, 108, dz*i/22);
@@ -292,8 +293,12 @@ static void travel_flight(int c, bool grace) {
         if ((!s->jump || !s->pot) && (s_tick+c)%10 == 0) travel_coast(c,false,grace);
     } else if (!f->airborne) {
         f->airborne = true;
-        if (f->back.y && !f->gust && p->y > f->back.y+1 && (p->light || grace))
+        if (f->back.y && !f->gust && p->y > f->back.y+1 && (p->light || grace)) {
             travel_coast(c,true,grace);
+            // Even a flat jump reaches 5.31 blocks during the Breath,
+            // just above SAFE_FALL_DISTANCE. Cover its first landing.
+            if (p->light || f->ride) p->life.safe_fall = true;
+        }
     } else if (f->ride) {
         --f->ride;
         if (!s->hitch && (s->voices & (s->voices-1)) && world_surface_y(floor(p->x),floor(p->z)) < 0 &&

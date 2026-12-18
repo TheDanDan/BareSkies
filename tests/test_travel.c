@@ -152,6 +152,8 @@ static void hooks(void) {
 
 static void restrictions(void) {
     reset(); p->life.health=1;
+    fire(I_ANCHOR,1);
+    CHECK(!impulse && inventory_hand(&p->inv,1)->count == 4);
     fire(I_GUST,0); CHECK(!impulse);
     fire(I_GUST,1); CHECK(impulse == 325 && !p->light && p->life.safe_fall);
     CHECK(!life_move(&p->life,131,false,false) && !life_move(&p->life,121,true,false));
@@ -176,11 +178,23 @@ static void restrictions(void) {
 }
 
 static void crossing(void) {
+    // A plain low-gravity jump exceeds the normal free-fall threshold.
+    reset(); p->life.health = 1; p->yaw = 180;
+    double vy = .42, peak = p->y;
+    do {
+        p->y += vy;
+        if (p->y > peak) peak = p->y;
+        vy = (vy-.012)*.98;
+        if (p->y < 121) p->y = 121;
+        CHECK(!life_move(&p->life,p->y,p->y == 121,false));
+        step(1);
+    } while (p->y > 121);
+    CHECK(peak > 126 && !p->life.safe_fall && !g_game.story.jump);
     reset(); g_game.story.gear = G_HOOK; step(10);
     CHECK(entities[9].kind == ENT_POT); int y = entities[9].y;
     step(40); CHECK(entities[9].y < y);
     fire(I_HOOK,0); CHECK(g_game.story.pot && entities[9].z == 128);
-    reset(); step(280); CHECK(!p->light || travel[0].measured);
+    reset(); step(280); CHECK(p->light && travel[0].measured);
     step(60); CHECK(!p->light);
     s_tick = 899; step(20); CHECK(!p->light);
     step(2); CHECK(p->light);
@@ -210,6 +224,13 @@ static void crossing(void) {
     step(1); CHECK(!p->light);
     peace=1; step(1); CHECK(p->light);
     peace=0; g_game.story.ended=1; step(1); CHECK(p->light);
+    // A post-ritual hitch cuts an active Ride. A solo player can still
+    // recover to the last verified support with empty sky.
+    reset(); g_game.story.ritual = g_game.story.jump = 1;
+    s_tick = 2027; p->life.grounded = false; p->y += 0.42; step(1);
+    CHECK(travel[0].ride && p->light);
+    p->z = 6; step(2); CHECK(!p->light && !travel[0].ride);
+    p->pitch = -90; fire(I_HOOK,0); CHECK(p->z == 0.5 && p->y == 121);
 }
 
 int main(void) {
