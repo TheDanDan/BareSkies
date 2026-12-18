@@ -17,6 +17,11 @@ Shared contract b87ed75 passed 8/8, Pico 106372/94452 B. All workers started fro
 | Travel | Codex | t3/implement-travel-stream | implementing | travel.inc, Hook, Breath, charms, soup | 3/0.5 |
 | Saves | Sonnet | t3/implement-saves-stream | implementing | records.inc and persistence backends | 2/2.5 incl players |
 
+## Integration checks
+
+The default build disables development commands. 8/8 host tests, lake build and test_watch.js release checks passed. Pico Release 103836/94452 B. build_probe configured with BARESKIES_TEST_COMMANDS=ON measures tick peaks and uses separate flash slots (105668/94520 B). Run test_watch.js with fourth argument load after merging mobs, then restore the default build and run it without load. Keep the test firmware off public networks. Clean base bench_world on PC for 100 spawn views measured 7,632,224 wire bytes over 12,100 chunks (630.76 B/chunk). Recheck after integration and report live Pico measurements separately.
+Review Anchor combat and targeting, arena cooldown, nonduplication of station vs player slots, command gates, story items and all branch contracts during merging. Test worktrees should use the test option for bots requiring creative. Rebuild after each merge and record actual deltas below.
+
 ## Worker instructions
 
 Work only on your own T3 worktree branch. No delegates, no hardware, no main pushes.

@@ -10,7 +10,12 @@
 
 #define REGION_SIZE   (64 * 1024)
 #define SLOT_SIZE     (REGION_SIZE / 2)
+// A development bot must never load or overwrite the playable save.
+#ifdef BARESKIES_TEST_COMMANDS
+#define REGION_OFFSET (PICO_FLASH_SIZE_BYTES - 2 * REGION_SIZE)
+#else
 #define REGION_OFFSET (PICO_FLASH_SIZE_BYTES - REGION_SIZE)
+#endif
 
 static const uint8_t *slot_ptr(int s) { return (const uint8_t *)(XIP_BASE + REGION_OFFSET + s * SLOT_SIZE); }
 

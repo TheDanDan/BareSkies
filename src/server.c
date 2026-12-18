@@ -125,6 +125,22 @@ typedef struct {
 static conn_t   s_conn[MAX_CONNS];
 static int32_t  s_next_eid = 1;
 static uint32_t s_tick;
+#ifdef BARESKIES_TEST_COMMANDS
+// Measure the complete tick, including chunk streaming and USB flushes.
+// Track combat independently so a chunk stall cannot be blamed on AI.
+static struct {
+    uint32_t ticks, worst, combat, mobs, wick, sync, full_ticks, full_worst;
+    uint32_t peak_bytes, bytes[MAX_CONNS];
+    int peak_mobs;
+    bool measuring;
+} perf;
+
+static uint32_t measure_step(uint32_t start, uint32_t *peak) {
+    uint32_t now = net_micros();
+    if (now - start > *peak) *peak = now - start;
+    return now;
+}
+#endif
 static int64_t  s_world_age;
 static int64_t  s_time_offset = 1000;   // time of day = age + offset
 
@@ -158,7 +174,11 @@ static bool pk_frame(bool comp, const uint8_t **out, int *len) {
 static void pk_send(int c) {
     const uint8_t *p; int n;
     if (!s_conn[c].used || s_conn[c].closing) return;
-    if (pk_frame(s_conn[c].compress, &p, &n) && !net_send(c, p, n)) s_conn[c].closing = true;
+    if (!pk_frame(s_conn[c].compress, &p, &n)) return;
+#ifdef BARESKIES_TEST_COMMANDS
+    if (perf.measuring) perf.bytes[c] += n;
+#endif
+    if (!net_send(c, p, n)) s_conn[c].closing = true;
 }
 
 // Send to every in-world player except `except` (-1 for all). In-world players always
@@ -169,6 +189,9 @@ static void pk_broadcast(int except) {
     for (int i = 0; i < MAX_CONNS; i++) {
         conn_t *o = &s_conn[i];
         if (i == except || !o->used || o->closing || !o->in_world) continue;
+#ifdef BARESKIES_TEST_COMMANDS
+        if (perf.measuring) perf.bytes[i] += n;
+#endif
         if (!net_send(i, p, n)) o->closing = true;
     }
 }
@@ -555,7 +578,7 @@ static void join_world(int c) {
     static char msg[96];
     snprintf(msg, sizeof(msg), "\u00a7e%s joined the sky (%d online)", p->name, players_online());
     system_chat(-1, msg);
-    system_chat(c, "\u00a7bWelcome to BareSkies! \u00a77Commands: /spawn /islands /seed");
+    system_chat(c, "\u00a7bWelcome to BareSkies! \u00a77Commands: /islands /seed /perf");
     LOG("[join] %s eid=%d slot=%d\n", p->name, (int)p->eid, c);
 }
 
@@ -719,8 +742,19 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
 
 // ---------------- commands ----------------
 static void handle_command(int c, const char *cmd) {
-    conn_t *p = &s_conn[c];
     static char buf[160];
+#ifdef BARESKIES_TEST_COMMANDS
+    conn_t *p = &s_conn[c];
+    if (!strcmp(cmd, "perf reset")) {
+        memset(&perf, 0, sizeof perf);
+        system_chat(c, "Tick counters cleared");
+        return;
+    }
+    if (!strcmp(cmd, "perf mobs")) {
+        for (int i = 0; i < 8; ++i) mob_wave(ENT_DECKHAND + i % 4, 0, c);
+        system_chat(c, "Requested eight hostiles");
+        return;
+    }
     if (!strcmp(cmd, "gamemode survival") || !strcmp(cmd, "gamemode creative")) {
         p->gamemode = !strcmp(cmd, "gamemode creative");
         p->life.peak = p->y;
@@ -739,13 +773,15 @@ static void handle_command(int c, const char *cmd) {
         send_inventory(c);
     } else if (!strcmp(cmd, "spawn")) {
         teleport(c, g_world.spawn_x + 0.5, g_world.spawn_y, g_world.spawn_z + 0.5, p->yaw, p->pitch);
-    } else if (!strcmp(cmd, "seed")) {
+    } else
+#endif
+    if (!strcmp(cmd, "seed")) {
         snprintf(buf, sizeof(buf), "\u00a77Seed: \u00a7f%lu", (unsigned long)g_world.seed);
         system_chat(c, buf);
     } else if (!strcmp(cmd, "islands")) {
         static const char *bn[] = {
-            "meadow", "forest", "desert", "snowy", "cherry", "birch forest",
-            "dark forest", "savanna", "badlands", "jungle", "mushroom fields", "lush", "ice spikes"
+            "sky meadow", "forest", "cloud sea", "ember isle", "cherry grove", "sunlit highlands",
+            "world tree", "sky ruins", "badlands", "crystal grove", "mushroom fields", "lush caves", "ice spikes"
         };
         static const char *shapes[] = { "ridge", "mesa", "plateau", "spires", "crescent" };
         _Static_assert(sizeof shapes / sizeof *shapes == SHAPE_COUNT, "missing island shape");
@@ -760,6 +796,7 @@ static void handle_command(int c, const char *cmd) {
                          is->x + is->peak_x + GROTTO_SHAFT_X, is->z + is->peak_z);
             system_chat(c, buf);
         }
+#ifdef BARESKIES_TEST_COMMANDS
     } else if (!strncmp(cmd, "island ", 7)) {
         // Tiny parser instead of sscanf: sscanf drags ~45 KB of libc into the firmware.
         int i = 0, digits = 0;
@@ -784,17 +821,7 @@ static void handle_command(int c, const char *cmd) {
         wb_i64(w, s_world_age + s_time_offset);
         wb_bool(w, true);
         pk_broadcast(-1);
-    } else if (!strcmp(cmd, "newworld confirm")) {
-        uint32_t seed = net_random32() | 1u;
-        LOG("[world] %s generated a new world (seed %lu)\n", p->name, (unsigned long)seed);
-        edits_clear();
-        world_init(seed);
-        persist_save();
-        for (int i = 0; i < MAX_CONNS; i++)
-            if (s_conn[i].used && s_conn[i].state == ST_PLAY) kick(i, "A new sky was created. Rejoin to explore it!");
-        return;
-    } else if (!strcmp(cmd, "newworld")) {
-        system_chat(c, "\u00a7cThis deletes the world and every build. Type /newworld confirm to do it.");
+#endif
     } else if (!strcmp(cmd, "perf")) {
         chunk_stats_t *s = &g_chunk_stats;
         uint32_t n = s->chunks ? s->chunks : 1;
@@ -803,8 +830,18 @@ static void handle_command(int c, const char *cmd) {
                  (unsigned long)(s->bytes / n), edits_count(), EDIT_MAX_RECORDS);
         system_chat(c, buf);
         LOG("[perf] %s\n", buf + 3);
+#ifdef BARESKIES_TEST_COMMANDS
+        snprintf(buf, sizeof buf, "ticks %lu worst %lu us, hostiles %d, full %lu ticks worst %lu us",
+                 (unsigned long)perf.ticks, (unsigned long)perf.worst, perf.peak_mobs,
+                 (unsigned long)perf.full_ticks, (unsigned long)perf.full_worst);
+        system_chat(c, buf);
+        snprintf(buf, sizeof buf, "peaks us combat %lu mobs %lu Wick %lu sync %lu, entity traffic %lu B/s",
+                 (unsigned long)perf.combat, (unsigned long)perf.mobs, (unsigned long)perf.wick,
+                 (unsigned long)perf.sync, (unsigned long)perf.peak_bytes);
+        system_chat(c, buf);
+#endif
     } else {
-        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed /perf /gamemode survival|creative /newworld");
+        system_chat(c, "\u00a77Commands: /islands /seed /perf");
     }
 }
 
@@ -1315,6 +1352,9 @@ void server_init(void) {
 }
 
 void server_tick(void) {
+#ifdef BARESKIES_TEST_COMMANDS
+    uint32_t started = net_micros();
+#endif
     uint32_t now = net_millis();
     s_tick++;
     s_world_age++;
@@ -1324,10 +1364,36 @@ void server_tick(void) {
     storage_tick();
     story_tick();
     travel_tick();
+#ifdef BARESKIES_TEST_COMMANDS
+    perf.measuring = true;
+    uint32_t mark = net_micros();
+    int active = 0;
+    for (int i=1; i<=8; ++i) active += entities[i].kind != ENT_NONE;
+    if (active > perf.peak_mobs) perf.peak_mobs = active;
+#endif
     combat_tick();
+#ifdef BARESKIES_TEST_COMMANDS
+    mark = measure_step(mark, &perf.combat);
+#endif
     mobs_tick();
+#ifdef BARESKIES_TEST_COMMANDS
+    mark = measure_step(mark, &perf.mobs);
+#endif
     wick_tick();
+#ifdef BARESKIES_TEST_COMMANDS
+    mark = measure_step(mark, &perf.wick);
+#endif
     entity_sync();
+#ifdef BARESKIES_TEST_COMMANDS
+    measure_step(mark, &perf.sync);
+    perf.measuring = false;
+    if (++perf.ticks % TICKS_PER_SECOND == 0) {
+        for (int i=0; i<MAX_CONNS; ++i) {
+            if (perf.bytes[i] > perf.peak_bytes) perf.peak_bytes = perf.bytes[i];
+            perf.bytes[i] = 0;
+        }
+    }
+#endif
     for (int c = 0; c < MAX_CONNS; c++) {
         conn_t *p = &s_conn[c];
         if (!p->used) continue;
@@ -1349,4 +1415,11 @@ void server_tick(void) {
         }
         net_flush(c);
     }
+#ifdef BARESKIES_TEST_COMMANDS
+    uint32_t elapsed = measure_step(started, &perf.worst) - started;
+    if (active == 8) {
+        ++perf.full_ticks;
+        if (elapsed > perf.full_worst) perf.full_worst = elapsed;
+    }
+#endif
 }
