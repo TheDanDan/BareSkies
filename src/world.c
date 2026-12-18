@@ -276,6 +276,16 @@ static bool surface_at(const island_t *a, int x, int z, column_t *c) {
     return interpolate(a, x, z, p, 2, c);
 }
 
+int world_surface_y(int x, int z) {
+    column_t c;
+    for (int i = 0; i < g_world.island_count; ++i) {
+        const island_t *a = &g_world.islands[i];
+        if (max(iabs(x-a->x), iabs(z-a->z)) <= a->reach && surface_at(a, x, z, &c))
+            return c.top;
+    }
+    return -1;
+}
+
 // Everything below the surface: keel depth, hanging spires, tunnels, cavern.
 static void finish_column(int i, int x, int z, column_t *c) {
     const island_t *a = &g_world.islands[i];
