@@ -3,3 +3,4 @@
 // while pumping net_poll() in between.
 void server_init(void);
 void server_tick(void);
+void server_idle(void); // call when no tick is due: saves happen here
