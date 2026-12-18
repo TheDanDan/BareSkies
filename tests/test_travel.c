@@ -24,7 +24,8 @@ game_t g_game;
 world_t g_world;
 static uint32_t s_tick;
 static int trial, arena, protected_z, hook_allowed, anchored, soup_allowed, peace, impulse, floor_y;
-static int coast, height, wall, ceiling, pot_count;
+static int coast, height, wall, ceiling, pot_count, occluded;
+static bool combat_los(int x,int y,int z,int u,int v,int w) { return !occluded; }
 static bool wick_active(int c) { return arena & (1<<c); }
 static bool story_trial(int c) { return trial & (1<<c); }
 static bool wick_protected(int x,int y,int z) { return z == protected_z; }
@@ -145,13 +146,14 @@ static void hooks(void) {
     s_conn[1].z=8; s_conn[1].sneaking=true;
     trial = 2; fire(I_HOOK,0); CHECK(s_conn[1].z == 8);
     trial = 0; arena = 2; step(20); fire(I_HOOK,0); CHECK(s_conn[1].z == 8);
-    arena = 0; step(20); fire(I_HOOK,0); CHECK(s_conn[1].z == 0.5);
+    arena = 0; occluded = 1; step(20); fire(I_HOOK,0); CHECK(s_conn[1].z == 8);
+    occluded = 0; step(20); fire(I_HOOK,0); CHECK(s_conn[1].z == 0.5);
 }
 
 static void restrictions(void) {
     reset(); p->life.health=1;
     fire(I_GUST,0); CHECK(!impulse);
-    fire(I_GUST,1); CHECK(impulse == 158 && p->life.safe_fall);
+    fire(I_GUST,1); CHECK(impulse == 325 && !p->light && p->life.safe_fall);
     CHECK(!life_move(&p->life,131,false,false) && !life_move(&p->life,121,true,false));
     CHECK(!p->life.safe_fall);
     impulse = 0; step(79); fire(I_GUST,1); CHECK(!impulse);
@@ -163,10 +165,12 @@ static void restrictions(void) {
     step(1); fire(I_GUST,1); fire(I_HOOK,0);
     CHECK(!p->light && !impulse && !p->awaiting_tp && !anchored);
     wall = 8; hook_allowed = 0;
+    step(20); fire(I_HOOK,0); CHECK(!p->awaiting_tp && !anchored);
+    wall = 6;
     step(20); fire(I_HOOK,0); CHECK(!p->awaiting_tp && anchored == 1);
     hook_allowed = 1;
     step(20); fire(I_HOOK,0);
-    CHECK(p->awaiting_tp && p->z == 7.5 && p->y == 224);
+    CHECK(p->awaiting_tp && p->z == 5.5 && p->y == 224);
     reset(); p->awaiting_tp = true; wall = 4;
     fire(I_HOOK,0); CHECK(p->z == 0.5);
 }

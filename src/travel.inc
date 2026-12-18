@@ -8,7 +8,7 @@
 typedef struct { int16_t x, y, z; } ledge_t;
 typedef struct {
     ledge_t back, goal;
-    uint8_t gasp, ride, cue, regen;
+    uint8_t gasp, ride, cue, regen, gust;
     bool airborne, measured;
 } flight_t;
 static flight_t travel[MAX_CONNS];
@@ -21,6 +21,7 @@ typedef struct {
     uint16_t soup;
 } travel_cd_t;
 static travel_cd_t travel_cd[SAVE_PLAYERS];
+_Static_assert(sizeof travel + sizeof travel_cd <= 512, "travel RAM budget");
 
 static travel_cd_t *travel_clock(const char *name) {
     travel_cd_t *free_slot = NULL;
@@ -65,17 +66,17 @@ static bool travel_locked(int c) {
         wick_protected(floor(p->x),floor(p->y)-1,floor(p->z));
 }
 
-// Quarter wave in 1/256 block, indexed by the protocol's byte angles.
+// Quarter wave in half steps, indexed by the protocol's byte angles.
 static int travel_sin(int angle) {
-    static const uint16_t wave[] = {
-        0,6,13,19,25,31,38,44,50,56,62,68,74,80,86,92,
-        98,104,109,115,121,126,132,137,142,147,152,157,162,167,172,177,
-        181,185,190,194,198,202,206,209,213,216,220,223,226,229,231,234,
-        237,239,241,243,245,247,248,250,251,252,253,254,255,255,256,256,
-        256
+    static const uint8_t wave[] = {
+        0,3,6,9,13,16,19,22,25,28,31,34,37,40,43,46,
+        49,52,55,58,60,63,66,68,71,74,76,79,81,84,86,88,
+        91,93,95,97,99,101,103,105,106,108,110,111,113,114,116,117,
+        118,119,121,122,122,123,124,125,126,126,127,127,127,128,128,128,
+        128
     };
     int i = angle & 63;
-    int s = wave[angle & 64 ? 64-i : i];
+    int s = 2*wave[angle & 64 ? 64-i : i];
     return angle & 128 ? -s : s;
 }
 
@@ -135,9 +136,12 @@ static bool travel_rescue(int c, ledge_t at) {
     for (int j = 0; j < MAX_CONNS; ++j) {
         conn_t *q = &s_conn[j];
         if (j == c || !q->in_world || !q->sneaking || travel_locked(j) || travel[j].gasp) continue;
+        ledge_t back = travel[c].back;
         if (travel_near(at,floor(q->x),floor(q->y),floor(q->z)) &&
-            s_conn[c].life.grounded && travel_safe(travel[c].back)) {
-            travel_to(j,travel[c].back);
+            s_conn[c].life.grounded && travel_safe(back) &&
+            combat_los(back.x*FP+128,back.y*FP+640,back.z*FP+128,
+                       q->x*FP,q->y*FP+FP,q->z*FP)) {
+            travel_to(j,back);
             return true;
         }
     }
@@ -148,6 +152,7 @@ static void travel_hook(int c, int range, bool sky) {
     conn_t *p = &s_conn[c];
     flight_t *f = &travel[c];
     bool arena = wick_active(c);
+    if (arena) range = 6; // supported short pull, Wick owns the encounter cooldown
     int yaw = angle_byte(p->yaw + 0.703125f), pitch = angle_byte(p->pitch + 0.703125f);
     int flat = travel_sin(pitch+64);
     int dx = -travel_sin(yaw)*flat/FP, dz = travel_sin(yaw+64)*flat/FP;
@@ -212,11 +217,16 @@ static bool travel_use(int c, int hand, int item, int x, int y, int z) {
         send_inventory(c);
         if (item == I_GUST && hand == 1 && !cd->gust && !travel_locked(c)) {
             cd->gust = 80;
+            // Use normal gravity for the entire arc, even if an inhale
+            // starts or ends at the apex. Otherwise Gust can launch 50 up.
+            travel[c].gust = 36;
+            travel[c].ride = 0;
+            if (p->light) { p->light = false; send_attributes(c); }
             p->life.safe_fall = true;
-            player_velocity(c,0,p->light ? 158 : 325,0);
+            player_velocity(c,0,325,0);
         }
     } else if (!cd->hook && !story_trial(c) &&
-               (!travel_locked(c) || (wick_active(c) && p->y >= 222 && p->y <= 232 &&
+               (!travel_locked(c) || (wick_active(c) && p->y >= 224 && p->y <= 232 &&
                 fabs(p->x) < WORLD_LIMIT && fabs(p->z) < WORLD_LIMIT))) {
         cd->hook = item == I_LONG_HOOK ? 10 : 20;
         travel_hook(c,item == I_LONG_HOOK ? 28 : 20,y == -1);
@@ -248,7 +258,7 @@ static void travel_coast(int c, bool launch, bool grace) {
         f->measured = ok;
         if (launch && ok && (p->light || grace)) {
             f->goal = a;
-            f->ride = 100;
+            f->ride = 160;
             p->life.safe_fall = true;
             // A sprint alone covers ~17 blocks at 0.012 gravity. Give the
             // takeoff a horizontal impulse for the longer measured gaps.
@@ -282,13 +292,13 @@ static void travel_flight(int c, bool grace) {
         if ((!s->jump || !s->pot) && (s_tick+c)%10 == 0) travel_coast(c,false,grace);
     } else if (!f->airborne) {
         f->airborne = true;
-        if (f->back.y && p->y > f->back.y+1 && (p->light || grace))
+        if (f->back.y && !f->gust && p->y > f->back.y+1 && (p->light || grace))
             travel_coast(c,true,grace);
     } else if (f->ride) {
         --f->ride;
         if (!s->hitch && (s->voices & (s->voices-1)) && world_surface_y(floor(p->x),floor(p->z)) < 0 &&
             travel_hitch(c,f->back,f->goal)) return;
-        if (!s->jump && p->y < f->back.y-18 && travel_safe(f->back))
+        if (!s->jump && p->y < f->goal.y-6 && travel_safe(f->back))
             travel_to(c,f->back);
     }
 }
@@ -316,8 +326,10 @@ static void travel_tick(void) {
         if (!p->in_world || p->closing || !p->life.health) continue;
         flight_t *f = &travel[c];
         bool locked = travel_locked(c);
-        if (locked || s_tick == p->damaged_at || s_tick == p->swung_at || p->life.health >= 20)
+        if (locked || p->life.health >= 20)
             f->regen = 0;
+        else if (s_tick-p->damaged_at <= 1 || s_tick-p->swung_at <= 1)
+            f->regen = 1;
         else if (++f->regen >= 80) {
             f->regen = 0;
             ++p->life.health;
@@ -325,7 +337,8 @@ static void travel_tick(void) {
         }
         bool grace = !s->jump && t >= 20 && t < 440 && !s->ritual;
         if (hitch && t == 230 && !always) f->ride = 0;
-        bool light = !locked && !f->gasp && (breath || f->ride || (grace && f->measured));
+        if (f->gust) --f->gust;
+        bool light = !locked && !f->gasp && !f->gust && (breath || f->ride || (grace && f->measured));
         if (p->light != light) {
             p->light = light;
             send_attributes(c);

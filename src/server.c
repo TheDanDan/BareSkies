@@ -436,7 +436,7 @@ static void send_attributes(int c) {
     wb_varint(w, 3);
     for (int i = 0; i < 3; ++i) {
         wb_varint(w, attrs[i].id);
-        wb_f64(w, i == 1 && s_conn[c].light ? 0.012 : attrs[i].v);
+        wb_f64(w, attrs[i].id == 14 && s_conn[c].light ? 0.012 : attrs[i].v);
         wb_varint(w, 0);                // no modifiers
     }
     pk_send(c);
