@@ -479,6 +479,10 @@ static int mob_edge(const island_t *a,int x,int z) {
     }
     return edge;
 }
+// Keep feature scratch out of server_tick's frame on Cortex-M0+.
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 static void mob_decide(int s,int d,int range) {
     mob_t *m=&mob_slots[s]; entity_t *e=&entities[s];
     int c=m->target;
