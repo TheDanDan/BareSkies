@@ -1,3 +1,31 @@
+# STATUS (2026-12-18): v3 FINAL (Wick redesign, arena-chosen kit)
+
+Done and pushed on t3/mob-ai-combat-training. The integrator on t3/full-survival-progression merges:
+`src/mob_tune.h` (Wick v3 section), `out/ai_weights.h`, `RESULTS.md`, `play/wick.html`.
+
+- Results: RESULTS.md §1. Every target is met except tempo: P1 is about 1.5x v2's attack rate against the owner's 2–3x; P3 is about 2x.
+  Margins are thin: expert solo 82.6%, end HP 49%, 4p co-op 81.3%.
+- Final knobs: the defaults in `src/mob_tune.h` (also listed in `work/v3_knobs.txt`). No BS_CFG needed.
+- Final Wick scorer: `work/wick3_final.pol` (8x8 + 8 glide, 72 B), with its hall of fame in `work/wick3_final.pol.hof`.
+- Reproduce: `sh reproduce.sh` (report 2000, cheese 600, eval 3000, export).
+- Playtest: open `play/wick.html` (self-contained, same constants and weights).
+
+## Resume point
+- To speed up P1: retrain at `BS_CFG=wk_idle_p1=26,wk_idle_p2=21,wk_idle_p3=17` (see the RESULTS §3 table). The fitness must
+  penalise intermediate wins above 35% as well as expert wins below 80%. Start with
+  `cp work/wick3_final.pol work/wick3_fast.pol; cp work/wick3_final.pol.hof work/wick3_fast.pol.hof; BS_CFG=... ./out/bs train-wick 40 work/wick3_fast.pol resume`.
+- Ordinary mobs were not retrained in v3 (the v2 state is in git history; out of reach under the design numbers).
+- Debug: `./out/bs movetest` checks bot dodges for each move, `./out/bs gusttest` checks wind-charge bursts. BS_HITS=1 replays hit logs.
+
+## Build
+```
+export PATH=/c/Users/Danny/pico-tools/w64devkit/bin:$PATH
+cd tools/sim && sh build.sh   # -> out/bs
+```
+
+---
+(Older notes from v1/v2 follow.)
+
 # STATUS (2026-12-17): FINAL
 
 Done. See RESULTS.md (targets, cheese table, firmware rules, knobs, cost) and play/wick.html (playable boss).

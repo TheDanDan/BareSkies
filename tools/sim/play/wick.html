@@ -3,95 +3,104 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wick boss fight playtest</title>
-<meta name="claude:search" content="A playable top-down boss fight against Wick, a hovering flame spirit on a round wooden deck with four stone pillars. You dodge telegraphed gusts, lifts, dives, fire rings and an inhale, then strike in short openings and stuns. An action boss-battle prototype in the style of a Souls-like arena fight, played with the keyboard and mouse.">
+<title>Wick v3 boss fight playtest</title>
+<meta name="claude:search" content="A playable top-down boss fight against Wick, a hovering wind spirit on a round wooden deck with four stone pillars. Three phases: homing wind-charge bursts, shoves, pressure lines, gale rings, an armored keel ram, undertow pulls, an armored skyfall shockwave and a rotating pinwheel. Keyboard and mouse.">
 <style>
   :root { --bg:#0d1117; --ink:#e6e6e6; --dim:#8b949e; --acc:#f0b429; }
   html,body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui,sans-serif; }
   #wrap { display:flex; gap:16px; padding:12px; justify-content:center; flex-wrap:wrap; }
   canvas { background:#05070b; border:1px solid #222; cursor:crosshair; }
-  #side { width:300px; }
+  #side { width:320px; }
   h1 { font-size:18px; margin:0 0 6px; }
   .bar { height:14px; background:#222; border-radius:3px; overflow:hidden; margin:3px 0 8px; position:relative; }
   .bar > div { height:100%; }
-  .bar .mark { position:absolute; top:0; bottom:0; width:2px; background:#fff8; }
+  .bar .mark { position:absolute; top:0; bottom:0; width:2px; background:#fffa; }
   kbd { background:#222; border:1px solid #444; border-radius:3px; padding:0 4px; font-size:12px; }
   button, select { background:#1f2937; color:var(--ink); border:1px solid #444; border-radius:4px; padding:5px 10px; cursor:pointer; }
   button:hover { border-color:var(--acc); }
   .dim { color:var(--dim); font-size:12px; }
-  #log { height:150px; overflow:auto; font-size:12px; color:var(--dim); border-top:1px solid #222; margin-top:8px; padding-top:4px; }
-  table { border-collapse:collapse; font-size:12px; } td { padding:1px 6px 1px 0; }
+  #log { height:140px; overflow:auto; font-size:12px; color:var(--dim); border-top:1px solid #222; margin-top:8px; padding-top:4px; }
+  table { border-collapse:collapse; font-size:12px; } td { padding:1px 6px 1px 0; vertical-align:top; }
+  .ph { display:inline-block; padding:0 6px; border-radius:3px; font-weight:600; }
 </style>
 </head>
 <body>
 <div id="wrap">
-  <canvas id="cv" width="760" height="760"></canvas>
+  <canvas id="cv" width="760" height="760" tabindex="0"></canvas>
   <div id="side">
-    <h1>Wick: Relief Watch deck</h1>
-    <div class="dim">Same rules, timings, knobs and trained scorer weights as <code>tools/sim</code> (20 TPS). Top-down view.</div>
-    <div style="margin-top:8px">Wick <span id="wkhp"></span></div>
-    <div class="bar"><div id="wkbar" style="background:#c084fc;width:100%"></div><div class="mark" style="left:60%"></div><div class="mark" style="left:20%"></div></div>
+    <h1>Wick v3: Relief Watch deck</h1>
+    <div class="dim">The arena-chosen kit, with the knobs from <code>tools/sim/src/mob_tune.h</code> and the trained scorer (<code>work/wick3_final.pol</code>). It runs at 20 TPS like the sim. Top-down view.</div>
+    <div style="margin-top:8px">Wick <span id="phase" class="ph"></span> <span id="wkhp"></span></div>
+    <div class="bar"><div id="wkbar" style="background:#c084fc;width:100%"></div><div class="mark" style="left:66%"></div><div class="mark" style="left:33%"></div></div>
     <div>You <span id="plhp"></span></div>
     <div class="bar"><div id="plbar" style="background:#4ade80;width:100%"></div></div>
     <div id="status" style="min-height:40px"></div>
     <div style="margin:8px 0">
       <select id="mode">
-        <option value="hard" selected>Hard: final tuned (HP 1000, opening 30, idle 26/17, 2 soups) + trained AI</option>
-        <option value="doc">Design defaults (HP 720, opening 36, idle 30/20, 8 soups) + trained AI</option>
-        <option value="easy">Practice (HP 400, opening 40, idle 40/30, 8 soups), design-doc AI</option>
+        <option value="final" selected>Final tuned: HP 2300, idle 31/26/21, 4 soups, trained AI</option>
+        <option value="practice">Practice: HP 1000, idle +15, P3 tells x1.0, 8 soups</option>
       </select>
     </div>
     <button id="start">Start fight (Enter)</button>
     <button id="pause">Pause (P)</button>
     <h3 style="margin:12px 0 4px;font-size:14px">Controls</h3>
     <table>
-      <tr><td><kbd>W A S D</kbd></td><td>move (screen-relative)</td></tr>
+      <tr><td><kbd>W A S D</kbd></td><td>move</td></tr>
       <tr><td><kbd>Shift</kbd></td><td>sprint</td></tr>
       <tr><td><kbd>Space</kbd></td><td>jump</td></tr>
-      <tr><td><kbd>Click</kbd></td><td>swing (counts every 12 t = 0.6 s; reach 3.5)</td></tr>
-      <tr><td><kbd>E</kbd></td><td>Hook toward the mouse (7 blocks, 12 s cooldown, not during Inhale)</td></tr>
-      <tr><td><kbd>F</kbd></td><td>soup (+8 HP over 1.6 s, 20 s cooldown)</td></tr>
+      <tr><td><kbd>Click</kbd></td><td>swing: iron, 6 damage, reach 3.5. A hit counts every 12 t (0.6 s). Clicking earlier restarts the timer (watch the pie).</td></tr>
+      <tr><td><kbd>E</kbd></td><td>Hook toward the mouse: 7 blocks, 12 s cooldown. Refused while Wick is attacking.</td></tr>
+      <tr><td><kbd>F</kbd></td><td>soup: +8 HP after 1.6 s, 20 s cooldown</td></tr>
     </table>
-    <h3 style="margin:12px 0 4px;font-size:14px">How to hurt Wick</h3>
+    <h3 style="margin:12px 0 4px;font-size:14px">The fight</h3>
     <div class="dim">
-      Wick only takes damage in an <b style="color:#facc15">opening</b> (after every attack, 2 hits each) or a <b style="color:#f87171">stun</b> (5 hits at 1.5×).<br>
-      • <b>Gale</b>: lane from Wick toward you. Step out sideways or hide behind a pillar.<br>
-      • <b>Updraft</b>: ring under you. Stay in and get lifted, then hit Wick while airborne to stun it. Or step out.<br>
-      • <b>Dive</b>: locks your spot when the whistle ends. Put a pillar between you and Wick and move 2+ blocks for a <b>bell stun</b> (once per pillar per phase).<br>
-      • <b>Scorch</b> (phase 2): get within 5 blocks of the centre.<br>
-      • <b>Inhale</b> (phase 2): pulls you in. Hit in the last 0.8 s (Wick drops low) to <b>parry</b>. A swing earlier forfeits the parry. Or break line of sight.<br>
-      Hugging Wick forces an Updraft. Falling off returns you to the landing farthest from Wick for 4 HP.<br>
-      You win when Wick reaches 20%. Dying restarts from the current phase.
+      Wick takes damage at <b>any time</b>, except during the phase change and when <b style="color:#93c5fd">ARMORED</b> (blue shield: Keel Ram and Skyfall's rise). Stuns and the Pinwheel opening glow <b style="color:#facc15">gold</b> and take x1.5 damage.<br>
+      <b>Phase 1</b> (100-66%):<br>
+      • <b>Gust Burst</b>: 5 homing wind charges. Strafe across their path. They turn only 5°/t.<br>
+      • <b>Shove</b>: only when you hug Wick for 1.5 s. Back off when the red disc fills.<br>
+      • <b>Pressure Line</b>: an 8-block bar through your spot. Step sideways.<br>
+      • <b>Gale Ring</b>: the 3-6 block band hits. Stand inside 3 or outside 6.<br>
+      • <b>Keel Ram</b> (ARMORED): the lane tracks you, then locks. Sidestep and punish the 30 t stun. If it rams a pillar, it is stunned for 50 t (once per pillar per phase).<br>
+      <b>Phase 2</b> (66-33%), adds:<br>
+      • <b>Undertow</b>: pulls you 2.5 blocks in, then Shoves if you're within 2.5. Sprint away.<br>
+      • <b>Skyfall</b> (ARMORED while airborne): it lands, then a ground ring runs out to 6. <b>Jump</b> as the ring reaches you, then punish the stun.<br>
+      • <b>Pinwheel</b>: 4 arms strike on each of 4 beats. Stand between the dashed lines or jump on the beat. Then hit the gold opening.<br>
+      <b>Phase 3</b> (33-0%): the same moves, faster. Tells x0.8, recoveries x0.7, Gust 3 t apart at 6°/t, Ram x1.3, ring 1 block per 1.5 t, Pinwheel beat 7 t.<br>
+      A fall through a lip gap returns you to the landing farthest from Wick for 3/6/12/24 HP (the streak resets after 2 min). An attack already under way still hits you. Dying restarts the current phase.
     </div>
     <div id="log"></div>
   </div>
 </div>
 <script>
 "use strict";
-// ---------- constants (tools/sim/src/mob_tune.h) ----------
+// ---------- constants (tools/sim/src/mob_tune.h, final v3) ----------
 const T = {
-  P2_FRAC:0.60, P3_FRAC:0.20, TRANSITION:40, HOVER:4, WR:0.75, WH:3, LEASH:14, GLIDE:0.3, GLIDE_DIST:6,
-  OPEN_SINK:6, OPEN_HITS:2, STUN_HITS:5, STUN_MULT:1.5, STUN_IMMUNE:120,
-  GALE_WIND:[26,22], GALE_LEN:32, GALE_HALF:1.25, GALE_DMG:6, GALE_PUSH:0.85, GALE_PUSH_T:6,
-  UPD_WIND:[36,30], UPD_R:2, UPD_LIFT_T:10, UPD_FALL_T:40, UPD_DMG:4, UPD_STUN:60,
-  DIVE_WIND:[24,20], DIVE_TRAVEL:14, DIVE_R:1.75, DIVE_DMG:8, DIVE_STUN:80, DIVE_MOVED:2,
-  SCORCH_GLIDE:20, SCORCH_TELL:52, SCORCH_SAFE:5, SCORCH_DMG:8,
-  INH_WIND:50, INH_PARRY:16, INH_PULL:0.08, INH_DMG:8, INH_STUN:100,
-  HUG_R:5, HUG_T:120, HUG_CLEAR:40, HUG_LIMIT:200,
-  RETURN_DMG:4, RETURN_SHIELD:20, SOUP_CD:400, SOUP_HEAL:8, SOUP_EAT:32,
-  DECK_R:16, PILLAR_H:6, REACH:3.5, GATE:12, WEAPON:9, HOOK_CD:240, KB_GATE:30,
+  P2:0.66, P3:0.33, TRANSITION:30, HOVER:2.0, WR:0.75, WH:2.5, LEASH:14, GLIDE:0.20, GLIDE_DIST:5, STUN_MULT:1.5,
+  P3_REC:70, P3_REC_MIN:6,
+  GUST_TELL:12, GUST_N:5, GUST_GAP:4, GUST_SPEED:0.70, GUST_TURN:0.0873, GUST_TURN3:0.1047, GUST_HOME:20, GUST_LIFE:40,
+  GUST_DMG:1, GUST_KB:2.5, GUST_HIT:0.15, GUST_REC:12, GUST_IFR:10, MAX_CHARGES:10,
+  SHOVE_TELL:8, SHOVE_CHAIN:4, SHOVE_R:2.5, SHOVE_DMG:3, SHOVE_KB:4, SHOVE_REC:10, HUG_R:3, HUG_T:30,
+  LINE_TELL:10, LINE_LEN:8, LINE_HALF:0.75, LINE_DMG:2, LINE_KB:2, LINE_REC:8,
+  RING_TELL:12, RING_IN:3, RING_OUT:6, RING_DMG:2, RING_KB:2, RING_REC:10,
+  RAM_TELL:16, RAM_LEN:10, RAM_SPEED:0.6, RAM_HALF:1.05, RAM_DMG:5, RAM_KB:6, RAM_STUN:30, RAM_BELL:50,
+  UND_TELL:10, UND_R:8, UND_PULL:2.5, UND_T:5, UND_REC:14,
+  SKY_TELL:12, SKY_RISE:3, SKY_GROW:0.5, SKY_R:6, SKY_H:0.9, SKY_DMG:4, SKY_KB:3, SKY_STUN:20,
+  PIN_TELL:20, PIN_BEAT:10, PIN_BEATS:4, PIN_ARM:0.5, PIN_R0:1.2, PIN_R1:5.5, PIN_H:0.9, PIN_DMG:2, PIN_KB:2, PIN_OPEN:12,
+  ELIGIBLE_T:160, RETURN_SHIELD:20, VOID_DMG:3, VOID_STREAK_T:2400, SOUP_CD:400, SOUP_HEAL:8, SOUP_EAT:32,
+  DECK_R:16, PILLAR_H:6, REACH:3.5, GATE:12, WEAPON:6, HOOK_CD:240,
 };
-const PILLARS = [[7,7],[-7,7],[7,-7],[-7,-7]];
-const GAPS = [[16,0],[-16,0],[0,16],[0,-16]];
+const PILLARS = [[-7,-7],[7,-7],[-7,7],[7,7]];
 const LANDINGS = [[12,0],[-12,0],[0,12],[0,-12]];
-const A = { GALE:0, UPDRAFT:1, DIVE:2, SCORCH:3, INHALE:4 };
-const ANAME = ["Gale","Updraft","Dive","Scorch","Inhale"];
-// trained scorer (work/wick_final.pol): w[a*8+f] for 5 actions x 8 features, then 8 glide weights
-const W_TRAINED = [11,12,-6,-1,2,-7,2,-3, -3,-5,-1,5,-4,-3,-11,5, 11,-3,-5,8,-4,-2,3,15, 5,7,-3,7,1,-1,2,15, -2,8,0,3,10,6,-1,15, 5,-7,-9,-1,4,-13,8,0];
+const A = { GUST:0, SHOVE:1, LINE:2, RING:3, RAM:4, UNDERTOW:5, SKYFALL:6, PINWHEEL:7 };
+const ANAME = ["Gust Burst","Shove","Pressure Line","Gale Ring","Keel Ram","Undertow","Skyfall","Pinwheel"];
+const ACOL = ["#67e8f9","#f87171","#fde047","#fb923c","#93c5fd","#2dd4bf","#e879f9","#a3e635"];
+// trained scorer (work/wick3_final.pol): w[a*8+f], 8 actions x 8 features, then 8 glide weights
+const W = [12,-4,-12,-7,-9,5,15,-3, 2,2,-14,8,8,-4,13,-3, 1,-8,7,-10,7,-2,-16,-11, -3,2,-3,-14,14,11,12,13,
+  -13,-6,10,-7,-14,1,-12,-4, -5,5,4,-3,14,-2,5,9, -9,5,0,12,-16,-5,13,-14, -4,12,15,12,-5,-13,0,-11,
+  14,-16,6,-8,4,3,-11,0];
 const MODES = {
-  hard: { hp:1000, open:30, idle:[26,17], soup:2, w:W_TRAINED },
-  doc:  { hp:720,  open:36, idle:[30,20], soup:8, w:W_TRAINED },
-  easy: { hp:400,  open:40, idle:[40,30], soup:8, w:null },
+  final:    { hp:2300, idle:[31,26,21], p3tell:80,  soup:4 },
+  practice: { hp:1000, idle:[46,41,36], p3tell:100, soup:8 },
 };
 
 // ---------- rng ----------
@@ -101,8 +110,19 @@ function rnd() { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t
 // ---------- geometry ----------
 const clamp = (v,a,b) => v < a ? a : v > b ? b : v;
 const d2 = (ax,az,bx,bz) => Math.hypot(ax-bx, az-bz);
-function inPillar(x, z, r) { for (const [cx,cz] of PILLARS) if (Math.abs(x-cx) < 1+r && Math.abs(z-cz) < 1+r) return true; return false; }
-// 2D segment vs pillar squares (pillars are 6 tall: block every ray that stays below y 6)
+const onAxis = (x,z) => Math.abs(x) < 1.6 || Math.abs(z) < 1.6;
+function colTop(x, z) {   // height of the solid column at (x,z)
+  for (const [cx,cz] of PILLARS) if (Math.abs(x-cx) < 1 && Math.abs(z-cz) < 1) return T.PILLAR_H;
+  const r = Math.hypot(x,z);
+  if (r > T.DECK_R + 0.5) return -100;
+  if (r > T.DECK_R - 0.5 && !onAxis(x,z)) return 1;
+  return 0;
+}
+function blockedAt(x, z, feet) {
+  for (const [cx,cz] of PILLARS) if (Math.abs(x-cx) < 1.3 && Math.abs(z-cz) < 1.3 && feet < T.PILLAR_H) return true;
+  const r = Math.hypot(x,z);
+  return r > T.DECK_R - 0.8 && r < T.DECK_R + 0.8 && !onAxis(x,z) && feet < 0.4;
+}
 function segHitsPillar(ax, az, bx, bz) {
   for (const [cx,cz] of PILLARS) {
     let t0 = 0, t1 = 1; const dx = bx-ax, dz = bz-az;
@@ -114,64 +134,81 @@ function segHitsPillar(ax, az, bx, bz) {
 function rayClear(ax, ay, az, bx, by, bz) { if (ay > T.PILLAR_H && by > T.PILLAR_H) return true; return !segHitsPillar(ax, az, bx, bz); }
 
 // ---------- state ----------
-let cfg, P, K, tick, running = false, paused = false, ended = null, checkpoint, keys = {}, mouse = {x:0, z:0, down:false}, logLines = [];
+let cfg, P, K, tick, running = false, paused = false, ended = null, checkpoint = 1, keys = {}, mouse = {x:0, z:0}, logLines = [], charges = [];
 function log(s) { logLines.unshift(`[${(tick/20).toFixed(1)}s] ${s}`); logLines.length = Math.min(logLines.length, 60); document.getElementById("log").innerHTML = logLines.join("<br>"); }
-
 function newPlayer() {
-  return { x:12, z:0, y:0, vy:0, ground:true, hp:20, alive:true, lastCounted:-99, lastSwing:-99, swingAnim:0,
-    soups:cfg.soup, soupReady:0, eatUntil:0, hookReady:0, hookLeft:0, hx:0, hz:0, kbLeft:0, kbx:0, kbz:0, kbGate:0,
-    liftT:0, lifted:false, liftHit:false, shield:0, hug:0, away:0, vx:0, vz:0, dmgFrom:[0,0,0,0,0,0], lastActive:0 };
+  return { x:12, z:0, y:0, vy:0, ground:true, hp:20, alive:true, lastCounted:-99, swingAnim:0, soups:cfg.soup, soupReady:0, eatUntil:0, healAt:0,
+    hookReady:0, hookLeft:0, hx:0, hz:0, kbLeft:0, kbx:0, kbz:0, shield:0, hug:0, vx:0, vz:0, lastActive:0,
+    windIfr:0, voidStreak:0, voidTick:-9999, exitedSeq:-1, dmgFrom:{} };
 }
-function newWick(hp, phase) {
-  return { x:0, z:-6, y:T.HOVER, maxhp:cfg.hp, hp, phase, state:"IDLE", timer:40, act:-1, bag:0, lastDraw:-1,
-    age:[0,0,0,0,0], uses:[0,0,0,0,0], gx:0, gz:-6, px:0, pz:0, py:0, dirx:1, dirz:0, windLen:0, resLen:0,
-    hitsLeft:0, forfeit:false, immuneUntil:0, bellUsed:0, dmgRing:new Array(100).fill(0), liftOpen:false,
-    sx:0, sz:0, sy:0, override:-1, lastWasOverride:false, lastHugOverride:-999, forced:false, stuns:0, parries:0, bells:0 };
+function newWick(phase) {
+  const hp = phase === 3 ? T.P3 * cfg.hp : phase === 2 ? T.P2 * cfg.hp : cfg.hp;
+  return { x:0, z:-6, y:T.HOVER, maxhp:cfg.hp, hp, phase, state:"IDLE", timer:40, act:-1, bonus:false, bag:[0,0,0,0,0,0,0,0],
+    age:new Array(8).fill(0), uses:new Array(8).fill(0), gx:0, gz:-6, px:0, pz:0, dirx:1, dirz:0, windLen:0, resLen:0,
+    hitDone:false, bellUsed:0, dmgRing:new Array(100).fill(0), seq:0, chain:false, forced:false, override:-1, lastWasOverride:false,
+    shotsLeft:0, shotNext:0, ringR:0, sx:0, sz:0, pinA:0, beatFlash:0, stuns:0, bells:0, deflects:0, dealt:0 };
 }
 function startFight(fromPhase) {
   cfg = MODES[document.getElementById("mode").value];
-  tick = 0; ended = null;
+  tick = 0; ended = null; charges = [];
   P = newPlayer();
-  const phase = fromPhase || 1;
-  K = newWick(phase === 2 ? T.P2_FRAC * cfg.hp : cfg.hp, phase);
-  K.bag = 0;
-  checkpoint = phase;
+  K = newWick(fromPhase || 1);
+  checkpoint = K.phase;
   running = true; paused = false; logLines = [];
-  log(phase === 2 ? "Retry from phase 2." : "Wick rises from the Relief Watch deck.");
+  log(K.phase > 1 ? `Retry from phase ${K.phase}.` : "Wick rises over the Relief Watch deck.");
 }
 
 // ---------- Wick ----------
-function windLen(a) { const p2 = K.phase >= 2 ? 1 : 0; return a === A.GALE ? T.GALE_WIND[p2] : a === A.UPDRAFT ? T.UPD_WIND[p2] : a === A.DIVE ? T.DIVE_WIND[p2] : a === A.SCORCH ? T.SCORCH_GLIDE + T.SCORCH_TELL : T.INH_WIND; }
-function idleLen() { return Math.max(6, cfg.idle[K.phase >= 2 ? 1 : 0]); }
-function eligible() { return P.alive && tick >= P.shield; }
+const p3 = () => K.phase >= 3;
+const tellOf = b => p3() ? Math.round(b * cfg.p3tell / 100) : b;
+const recOf = b => p3() ? Math.max(T.P3_REC_MIN, Math.round(b * T.P3_REC / 100)) : b;
+function tellLen(a) { return tellOf([T.GUST_TELL, K.chain ? T.SHOVE_CHAIN : T.SHOVE_TELL, T.LINE_TELL, T.RING_TELL, T.RAM_TELL, T.UND_TELL, T.SKY_TELL, T.PIN_TELL][a]); }
+function recLen(a) { return [recOf(T.GUST_REC), recOf(T.SHOVE_REC), recOf(T.LINE_REC), recOf(T.RING_REC), 6, recOf(T.UND_REC), 6, recOf(T.PIN_OPEN)][a]; }
+const pinBeat = () => p3() ? 7 : T.PIN_BEAT;
+const skyGrow = () => p3() ? 1/1.5 : T.SKY_GROW;
+const ramSpeed = () => p3() ? T.RAM_SPEED * 1.3 : T.RAM_SPEED;
+const gustGap = () => p3() ? 3 : T.GUST_GAP;
+const armored = () => (K.act === A.RAM && (K.state === "WIND" || K.state === "RESOLVE")) || (K.act === A.SKYFALL && K.state === "WIND");
+const phaseHas = a => a < A.UNDERTOW || K.phase >= 2;
+const idleLen = () => cfg.idle[K.phase - 1];
+const eligible = () => P.alive && tick >= P.shield;
+const sees = () => rayClear(K.x, K.y + 1.2, K.z, P.x, P.y + 1, P.z);
+
+function actOk(a) {
+  const d = d2(K.x,K.z,P.x,P.z);
+  switch (a) {
+    case A.GUST: case A.LINE: return true;
+    case A.SHOVE: return d <= T.SHOVE_R + 0.5 && P.hug >= T.HUG_T / 2;
+    case A.RING: return d >= 2 && d <= T.RING_OUT + 1;
+    case A.RAM: return d >= 3 && d <= T.RAM_LEN + 2;
+    case A.UNDERTOW: return d <= T.UND_R && sees();
+    case A.SKYFALL: return d <= T.SKY_R;
+    case A.PINWHEEL: return d <= T.PIN_R1 + 0.5;
+  }
+  return false;
+}
 function feats(a) {
-  const x = [];
-  x[0] = clamp(Math.floor(d2(K.x,K.z,P.x,P.z)/2), 0, 15);
-  let gd = 99; for (const [gx,gz] of GAPS) gd = Math.min(gd, d2(P.x,P.z,gx,gz));
-  x[1] = clamp(15 - Math.floor(gd), 0, 15);
-  x[2] = 0;
-  x[3] = rayClear(K.x, K.y+1.5, K.z, P.x, P.y+0.9, P.z) ? 0 : 15;
-  x[4] = clamp(Math.floor((tick - K.age[a]) / 20), 0, 15);
+  const x = [], d = d2(K.x,K.z,P.x,P.z), r = Math.hypot(P.x,P.z);
+  x[0] = clamp(Math.floor(d/2), 0, 15);
+  x[1] = clamp(Math.floor((r - 8) * 2), 0, 15);
+  x[2] = 0;   // other players near the target (solo here)
+  x[3] = sees() ? 0 : 15;
+  x[4] = clamp(Math.floor((tick - K.age[a]) / 10), 0, 15);
   x[5] = clamp(Math.floor((20 - P.hp) * 15 / 20), 0, 15);
-  x[6] = (!P.ground && P.y > 0.1) ? 15 : 0;
+  x[6] = clamp(Math.floor(Math.hypot(P.vx,P.vz) * 50), 0, 15);
   let dmg = 0; for (const v of K.dmgRing) dmg += v;
   x[7] = clamp(Math.floor(dmg / 8), 0, 15);
   return x;
 }
-// design-doc init weights (work/wick0.pol), used in Practice mode
-const W_HAND = [6,9,3,-8,2,-2,0,1, -5,0,2,6,2,0,-8,4, 4,-2,-3,-2,2,3,-6,2, 7,2,4,5,2,-3,0,5, 3,5,5,-7,2,-4,0,6, 0,0,0,0,0,0,0,0]; // work/wick0.pol (design-doc init)
-function weights() { return cfg.w || W_HAND; }
-function gliderPoint() {
-  const w = weights(), rot = rnd() & 7; let best = -1, bs = -1e9, bx = 0, bz = 0;
-  const learned = w.slice(40,48).some(v => v);
+function glidePoint() {
+  const rot = rnd() & 7; let best = -1, bs = -1e9, bx = 0, bz = 0;
   for (let c = 0; c < 8; c++) {
     const idx = (c + rot) & 7, th = idx * 0.7854 - 1.5708;
     const cx = P.x + Math.cos(th) * T.GLIDE_DIST, cz = P.z + Math.sin(th) * T.GLIDE_DIST;
     if (cx*cx + cz*cz > 169) continue;
     let ok = true;
-    for (const [px,pz] of PILLARS) { const ex = Math.max(0, Math.abs(cx-px)-1), ez = Math.max(0, Math.abs(cz-pz)-1); if (ex*ex+ez*ez < 9) ok = false; }
-    if (!ok || !rayClear(cx, 4, cz, P.x, P.y+0.9, P.z)) continue;
-    if (!learned) { bx = cx; bz = cz; best = c; break; }
+    for (const [px,pz] of PILLARS) { const ex = Math.max(0, Math.abs(cx-px)-1), ez = Math.max(0, Math.abs(cz-pz)-1); if (ex*ex+ez*ez < 4) ok = false; }
+    if (!ok || !rayClear(cx, T.HOVER + 1.2, cz, P.x, P.y + 1, P.z)) continue;
     const tr = Math.hypot(P.x, P.z) + 1e-6;
     let ux = P.x - cx, uz = P.z - cz; const ul = Math.hypot(ux,uz) || 1; ux /= ul; uz /= ul;
     const out = (ux*P.x + uz*P.z) / tr, vl = Math.hypot(P.vx, P.vz);
@@ -180,250 +217,316 @@ function gliderPoint() {
     const g = [clamp(Math.floor(Math.hypot(cx,cz)),0,15), clamp(Math.floor(15*Math.max(0,out)*tr/16),0,15),
       clamp(Math.floor(15*Math.max(0,ahead)),0,15), clamp(Math.floor(15*Math.max(0,-ahead)),0,15), 15,
       clamp(Math.floor(d2(cx,cz,K.x,K.z)),0,15), clamp(Math.floor(pd),0,15), rnd() & 15];
-    let s = 0; for (let f = 0; f < 8; f++) s += w[40+f] * g[f];
+    let s = 0; for (let f = 0; f < 8; f++) s += W[64+f] * g[f];
     if (best < 0 || s > bs) { bs = s; best = c; bx = cx; bz = cz; }
   }
-  if (best < 0) { let ux = -P.x, uz = -P.z; const l = Math.hypot(ux,uz) || 1; bx = P.x + ux/l*6; bz = P.z + uz/l*6; const r = Math.hypot(bx,bz); if (r > 13) { bx *= 13/r; bz *= 13/r; } }
+  if (best < 0) { let ux = -P.x, uz = -P.z; const l = Math.hypot(ux,uz) || 1; bx = P.x + ux/l*T.GLIDE_DIST; bz = P.z + uz/l*T.GLIDE_DIST; const r = Math.hypot(bx,bz); if (r > 13) { bx *= 13/r; bz *= 13/r; } }
   K.gx = bx; K.gz = bz;
 }
-function refillBag() { K.bag = K.phase >= 2 ? 0x1F : 0x07; }
+function refillBag() { for (let a = 0; a < 8; a++) K.bag[a] = phaseHas(a) ? 1 : 0; }
+const bagEmpty = () => K.bag.every(v => !v);
+function rest(st, len, bonus) { K.state = st; K.timer = len; K.bonus = bonus; }
 function startAttack(a) {
-  K.act = a; K.state = "WIND"; K.timer = 0; K.windLen = windLen(a); K.age[a] = tick; K.uses[a]++;
-  K.px = P.x; K.pz = P.z; K.py = P.y;
-  let dx = K.px - K.x, dz = K.pz - K.z; const l = Math.hypot(dx,dz) || 1; K.dirx = dx/l; K.dirz = dz/l;
-  K.forfeit = false; K.hitDone = false; P.lifted = false; P.liftHit = false;
+  K.act = a; K.seq++; K.state = "WIND"; K.timer = 0; K.bonus = false; K.windLen = tellLen(a); K.age[a] = tick; K.uses[a]++; K.hitDone = false;
+  K.px = P.x; K.pz = P.z;
+  let dx = K.px - K.x, dz = K.pz - K.z; if (Math.abs(dx) + Math.abs(dz) < 1e-3) { dx = -K.x; dz = -K.z; if (Math.abs(dx)+Math.abs(dz) < 1e-3) dx = 1; }
+  const l = Math.hypot(dx,dz); K.dirx = dx/l; K.dirz = dz/l;
+  if (a === A.GUST) { K.shotsLeft = T.GUST_N; K.shotNext = 0; K.shotIdx = 0; }
+  if (a === A.PINWHEEL) K.pinA = Math.atan2(K.dirz, K.dirx);
 }
 function pick() {
   if (K.override >= 0 && !K.lastWasOverride) {
-    const a = K.override; K.override = -1; K.lastWasOverride = true; K.bag &= ~(1 << a); K.forced = true;
-    log(`Wick forces ${ANAME[a]} (you were hugging it).`); startAttack(a); return;
+    const a = K.override; K.override = -1; K.lastWasOverride = true;
+    if (K.bag[a]) K.bag[a]--;
+    if (P.alive) { K.forced = true; K.chain = false; log(`You hugged Wick too long: forced ${ANAME[a]}.`); startAttack(a); return; }
   }
   K.lastWasOverride = false; K.forced = false;
-  if (!K.bag) refillBag();
   if (!eligible()) { K.timer = 1; return; }
-  const fresh = K.bag === (K.phase >= 2 ? 0x1F : 0x07), w = weights();
+  if (bagEmpty()) refillBag();
   let bs = -1e9, ba = -1;
-  for (let pass = 0; pass < 2 && ba < 0; pass++)
-    for (let a = 0; a < 5; a++) {
-      if (!(K.bag & (1 << a))) continue;
-      if (pass === 0 && fresh && a === K.lastDraw && popc(K.bag) > 1) continue;
-      const x = feats(a); let s = 0; for (let q = 0; q < 8; q++) s += w[a*8+q] * x[q];
+  for (let pass = 0; pass < 2 && ba < 0; pass++) {
+    if (pass === 1) refillBag();
+    for (let a = 0; a < 8; a++) {
+      if (!K.bag[a] || !actOk(a)) continue;
+      const x = feats(a); let s = 0; for (let q = 0; q < 8; q++) s += W[a*8+q] * x[q];
       s += rnd() & 31;
       if (s > bs) { bs = s; ba = a; }
     }
-  K.bag &= ~(1 << ba); K.lastDraw = ba; startAttack(ba);
+  }
+  if (ba < 0) ba = A.GUST; else K.bag[ba]--;
+  K.chain = false;
+  startAttack(ba);
 }
-function popc(v) { let c = 0; while (v) { c += v & 1; v >>= 1; } return c; }
 function stun(len, kind) {
-  K.state = "STUN"; K.timer = len; K.y = 0; K.hitsLeft = T.STUN_HITS; K.stuns++;
-  if (P.lifted) P.liftHit = true;
-  log(kind === 0 ? "UPDRAFT STUN! 5 hits at 1.5x." : kind === 1 ? "BELL STUN! Wick hit the pillar." : "PARRY! Wick is stunned.");
+  rest("STUN", len, true); K.y = 0; K.stuns++;
+  log(kind === 1 ? "BELL! Wick rammed a pillar: 50 t stun, hit it (x1.5)." : kind === 0 ? "Keel Ram spent: stunned, hit it (x1.5)." : "Skyfall landed: stunned, mind the ring.");
 }
-function open() { K.state = "SINK"; K.timer = T.OPEN_SINK; }
 function take(dmg) {
   if (K.state === "TRANSITION") return;
-  const p2 = T.P2_FRAC * K.maxhp, p3 = T.P3_FRAC * K.maxhp, before = K.hp;
-  K.hp -= dmg; K.dmgRing[tick % 100] += dmg;
-  if (K.phase === 1 && before > p2 && K.hp <= p2) {
-    K.hp = p2; K.phase = 2; K.state = "TRANSITION"; K.timer = T.TRANSITION; K.bellUsed = 0; refillBag(); K.y = T.HOVER;
-    checkpoint = 2; log("PHASE 2: Scorch and Inhale join. Bells reset.");
-  } else if (K.phase === 2 && K.hp <= p3) {
-    K.hp = p3; ended = "win"; log("Wick is broken. YOU WIN.");
+  const t2 = T.P2 * K.maxhp, t3 = T.P3 * K.maxhp, before = K.hp;
+  K.hp -= dmg; K.dealt += dmg; K.dmgRing[tick % 100] += dmg;
+  let np = 0;
+  if (K.phase === 1 && before > t2 && K.hp <= t2) { K.hp = t2; np = 2; }
+  else if (K.phase === 2 && before > t3 && K.hp <= t3) { K.hp = t3; np = 3; }
+  else if (K.hp <= 0) { K.hp = 0; ended = "win"; log("Wick gutters out. YOU WIN."); return; }
+  if (np) {
+    K.phase = np; checkpoint = np; rest("TRANSITION", T.TRANSITION, false); K.bellUsed = 0; refillBag(); K.y = T.HOVER; K.ringR = 0; charges = [];
+    log(np === 2 ? "PHASE 2: Undertow, Skyfall and Pinwheel join. Bells reset." : "PHASE 3: everything faster. Bells reset.");
   }
 }
 function hitWick() {
-  const immune = tick < K.immuneUntil;
-  switch (K.state) {
-    case "WIND":
-      if (K.act === A.INHALE && K.windLen - K.timer <= T.INH_PARRY && !K.forfeit && !immune) { stun(T.INH_STUN, 2); K.parries++; }
-      else flash("clang");
-      break;
-    case "RESOLVE":
-      if (K.act === A.UPDRAFT && P.y > 1 && !immune && K.liftOpen) { stun(T.UPD_STUN, 0); P.liftHit = true; } else flash("clang");
-      break;
-    case "OPEN": if (K.hitsLeft > 0) { K.hitsLeft--; take(T.WEAPON); flash("hit"); } else flash("clang"); break;
-    case "STUN": if (K.hitsLeft > 0) { K.hitsLeft--; take(Math.floor(T.WEAPON * T.STUN_MULT)); flash("crit"); } else flash("clang"); break;
-    default: flash("clang");
-  }
+  if (K.state === "TRANSITION") { flash("clang"); return; }
+  if (armored()) { K.deflects++; flash("armor"); return; }
+  const dmg = K.bonus ? Math.floor(T.WEAPON * T.STUN_MULT) : T.WEAPON;
+  take(dmg); flash(K.bonus ? "crit" : "hit", dmg);
 }
+let hurtFlash = 0, flashes = [];
+function flash(kind, n) { flashes.push({kind, n, t:12, x:K.x, z:K.z}); }
 function hurt(dmg, src, kx, kz, kb) {
-  if (!P.alive || tick < P.shield) return;
-  P.hp -= dmg; P.dmgFrom[src] += dmg; hurtFlash = 6;
-  if (kb > 0 && tick >= P.kbGate) { const l = Math.hypot(kx,kz) || 1; P.kbLeft = 10; P.kbx = kx/l*kb/10; P.kbz = kz/l*kb/10; P.kbGate = tick + T.KB_GATE; }
-  if (P.hp <= 0) { P.hp = 0; P.alive = false; ended = "dead"; log(`You died (${src === 5 ? "void return" : ANAME[src]}).`); }
+  if (!P.alive) return;
+  P.hp -= dmg; P.dmgFrom[src] = (P.dmgFrom[src] || 0) + dmg; hurtFlash = 6;
+  if (kb > 0) { const l = Math.hypot(kx,kz) || 1; P.kbLeft = 6; P.kbx = kx/l*kb/6; P.kbz = kz/l*kb/6; P.hookLeft = 0; }
+  if (P.hp <= 0) { P.hp = 0; P.alive = false; ended = "dead"; log(`You died (${src}).`); }
+}
+function wickHit(dmg, a, kx, kz, kb) { if (K.hitDone) return; K.hitDone = true; hurt(dmg, ANAME[a], kx, kz, kb); }
+function canHit() { return P.alive && tick >= P.shield; }
+function burst(cx, cz, r0, r1, hmax, dmg, a, kb) {
+  if (!canHit()) return;
+  const d = d2(P.x,P.z,cx,cz);
+  if (d < r0 - 0.3 || d > r1 + 0.3 || P.y > hmax) return;
+  if (!rayClear(cx, 0.5, cz, P.x, P.y + 0.5, P.z)) return;
+  let ox = P.x - cx, oz = P.z - cz; if (Math.abs(ox) + Math.abs(oz) < 1e-3) { ox = -cx; oz = -cz; }
+  wickHit(dmg, a, ox, oz, kb);
+}
+function fireCharge(idx) {
+  const FAN = [0, 0.45, -0.45, 0.25, -0.25, 0.6, -0.6, 0];
+  const c = { x:K.x, z:K.z, y:K.y + 1.4, born:tick, ttl:T.GUST_LIFE, trail:[] };
+  const dx = P.x - c.x, dy = P.y + 1 - c.y, dz = P.z - c.z, L = Math.hypot(dx,dy,dz) + 1e-6;
+  const f = FAN[idx & 7], co = Math.cos(f), sn = Math.sin(f);
+  c.vx = (dx*co - dz*sn) / L * T.GUST_SPEED; c.vy = dy / L * T.GUST_SPEED; c.vz = (dx*sn + dz*co) / L * T.GUST_SPEED;
+  charges.push(c);
+}
+function chargesUpdate() {
+  const turn = p3() ? T.GUST_TURN3 : T.GUST_TURN;
+  for (const c of charges) {
+    c.trail.push([c.x, c.z]); if (c.trail.length > 6) c.trail.shift();
+    if (tick - c.born < T.GUST_HOME && canHit()) {
+      const dx = P.x - c.x, dz = P.z - c.z;
+      const want = Math.atan2(dz, dx), cur = Math.atan2(c.vz, c.vx); let d = want - cur;
+      while (d > Math.PI) d -= 2*Math.PI; while (d < -Math.PI) d += 2*Math.PI;
+      d = clamp(d, -turn, turn);
+      const h = Math.hypot(c.vx, c.vz), na = cur + d, hd = Math.hypot(dx,dz) + 1e-6;
+      const vy = clamp((P.y + 1 - c.y) / hd * h, -0.35, 0.35), hh = Math.sqrt(Math.max(0, T.GUST_SPEED**2 - vy*vy));
+      c.vx = Math.cos(na) * hh; c.vz = Math.sin(na) * hh; c.vy = vy;
+    }
+    for (let sub = 0; sub < 2 && !c.dead; sub++) {
+      c.x += c.vx/2; c.y += c.vy/2; c.z += c.vz/2;
+      if (colTop(c.x, c.z) > c.y || c.y < -0.5) { c.dead = true; break; }
+      if (canHit() && d2(P.x,P.z,c.x,c.z) < T.GUST_HIT + 0.3 && Math.abs(c.y - (P.y + 1)) < 1.1) {
+        if (tick >= P.windIfr) { hurt(T.GUST_DMG, "Gust Burst", c.vx, c.vz, T.GUST_KB); P.windIfr = tick + T.GUST_IFR; }
+        c.dead = true; pops.push({x:c.x, z:c.z, t:6});
+      }
+    }
+    if (--c.ttl <= 0 || Math.hypot(c.x,c.z) > 30) c.dead = true;
+  }
+  charges = charges.filter(c => !c.dead);
+}
+let pops = [];
+function after() {
+  const r = Math.hypot(K.x,K.z); if (r > T.LEASH) { K.x *= T.LEASH/r; K.z *= T.LEASH/r; }
+  rest("RECOVER", recLen(K.act), K.act === A.PINWHEEL);
 }
 function resolveStart() {
   K.state = "RESOLVE"; K.timer = 0;
   switch (K.act) {
-    case A.GALE: K.resLen = 4; break;
-    case A.UPDRAFT: {
-      K.resLen = T.UPD_LIFT_T + T.UPD_FALL_T; K.liftOpen = true;
-      if (eligible() && d2(P.x,P.z,K.px,K.pz) <= T.UPD_R + 0.3 && P.y < 2) {
-        P.lifted = true; P.liftHit = false; P.liftT = T.UPD_LIFT_T + T.UPD_FALL_T;
-        let ux = K.x - P.x, uz = K.z - P.z; let l = Math.hypot(ux,uz);
-        if (l < 0.1) { ux = -P.x; uz = -P.z; l = Math.hypot(ux,uz) || 1; }
-        K.x = P.x + ux/l*2.75; K.z = P.z + uz/l*2.75; K.y = 5;
-        log("Lifted! Hit Wick before you land.");
+    case A.GUST: K.resLen = 1000; break;
+    case A.SHOVE: burst(K.x, K.z, 0, T.SHOVE_R, K.y + 1, T.SHOVE_DMG, A.SHOVE, T.SHOVE_KB); P.hug = 0; after(); break;
+    case A.LINE: {
+      if (canHit() && P.y <= 2.5) {
+        const rx = P.x - K.px, rz = P.z - K.pz, along = rx*K.dirx + rz*K.dirz, perp = Math.abs(-rx*K.dirz + rz*K.dirx);
+        if (Math.abs(along) <= T.LINE_LEN/2 && perp <= T.LINE_HALF + 0.3 && rayClear(K.x, 1, K.z, P.x, P.y + 1, P.z)) wickHit(T.LINE_DMG, A.LINE, K.dirx, K.dirz, T.LINE_KB);
       }
-      break;
+      K.lineFlash = 5; after(); break;
     }
-    case A.DIVE: K.resLen = T.DIVE_TRAVEL; K.px = P.x; K.pz = P.z; K.py = P.y; K.sx = K.x; K.sz = K.z; K.sy = K.y; break;
-    case A.SCORCH:
-      if (eligible() && Math.hypot(P.x,P.z) > T.SCORCH_SAFE) hurt(T.SCORCH_DMG, A.SCORCH, 0,0,0);
-      K.resLen = 1; break;
-    case A.INHALE:
-      if (eligible() && rayClear(K.x, K.y+1.5, K.z, P.x, P.y+1, P.z)) hurt(T.INH_DMG, A.INHALE, 0,0,0);
-      K.resLen = 1; break;
+    case A.RING: burst(K.x, K.z, T.RING_IN, T.RING_OUT, 1.5, T.RING_DMG, A.RING, T.RING_KB); K.ringFlash = 5; after(); break;
+    case A.RAM: {
+      let dx = P.x - K.x, dz = P.z - K.z; if (Math.abs(dx) + Math.abs(dz) > 1e-3) { const l = Math.hypot(dx,dz); K.dirx = dx/l; K.dirz = dz/l; }
+      K.resLen = Math.ceil(T.RAM_LEN / ramSpeed()); break;
+    }
+    case A.UNDERTOW: K.resLen = T.UND_T; break;
+    case A.SKYFALL: K.y = 0; K.sx = K.x; K.sz = K.z; K.ringR = 0.01; K.skyHit = false; stun(T.SKY_STUN, 2); break;
+    case A.PINWHEEL: K.resLen = pinBeat() * T.PIN_BEATS; break;
   }
 }
 function wickUpdate() {
   if (ended) return;
-  switch (K.state) {
-    case "TRANSITION": { const l = Math.hypot(K.x,K.z); if (l > 0.3) { K.x -= K.x/l*Math.min(l,T.GLIDE); K.z -= K.z/l*Math.min(l,T.GLIDE); } if (--K.timer <= 0) { K.state = "IDLE"; K.timer = idleLen(); gliderPoint(); } break; }
-    case "IDLE": {
-      const dx = K.gx-K.x, dz = K.gz-K.z, l = Math.hypot(dx,dz);
-      if (l > 0.05) { const s = Math.min(l, T.GLIDE); K.x += dx/l*s; K.z += dz/l*s; }
-      K.y = T.HOVER; if (--K.timer <= 0) pick(); break;
+  if (K.ringR > 0) {   // Skyfall ring, runs on through the landing stun
+    const r0 = K.ringR, r1 = r0 + skyGrow();
+    if (!K.skyHit && canHit()) {
+      const d = d2(P.x,P.z,K.sx,K.sz);
+      if (d >= r0 - 0.3 && d <= r1 + 0.3 && P.y < T.SKY_H && rayClear(K.sx, 0.5, K.sz, P.x, P.y + 0.5, P.z)) {
+        K.skyHit = true; let ox = P.x - K.sx, oz = P.z - K.sz; if (Math.abs(ox) + Math.abs(oz) < 1e-3) ox = 1;
+        hurt(T.SKY_DMG, "Skyfall", ox, oz, T.SKY_KB);
+      }
     }
+    K.ringR = r1 > T.SKY_R ? 0 : r1;
+  }
+  switch (K.state) {
+    case "TRANSITION": {
+      const l = Math.hypot(K.x,K.z); if (l > 0.3) { K.x -= K.x/l*Math.min(l,0.3); K.z -= K.z/l*Math.min(l,0.3); }
+      K.y = T.HOVER; if (--K.timer <= 0) { rest("IDLE", idleLen(), false); glidePoint(); } break;
+    }
+    case "IDLE": case "RECOVER": {
+      if (!K.bonus) {
+        if (tick % 20 === 0) glidePoint();
+        const dx = K.gx-K.x, dz = K.gz-K.z, l = Math.hypot(dx,dz);
+        if (l > 0.05) { const s = Math.min(l, T.GLIDE); K.x += dx/l*s; K.z += dz/l*s; }
+      }
+      K.y = K.bonus ? 0.5 : T.HOVER;
+      if (--K.timer <= 0) { if (K.state === "RECOVER") { rest("IDLE", idleLen(), false); glidePoint(); } else pick(); }
+      break;
+    }
+    case "STUN": K.y = 0; if (--K.timer <= 0) { rest("IDLE", idleLen(), false); glidePoint(); } break;
     case "WIND":
       K.timer++;
-      if (K.act === A.DIVE) K.y = T.HOVER + 3 * K.timer / K.windLen;
-      if (K.act === A.SCORCH && K.timer <= T.SCORCH_GLIDE) { const f = 1 / (T.SCORCH_GLIDE - K.timer + 1); K.x -= K.x*f; K.z -= K.z*f; }
-      if (K.act === A.INHALE) {
-        K.y = K.timer > K.windLen - T.INH_PARRY ? 1 : T.HOVER;
-        if (P.alive && !P.lifted && rayClear(K.x, K.y+1.5, K.z, P.x, P.y+0.9, P.z)) {
-          const dx = K.x-P.x, dz = K.z-P.z, l = Math.hypot(dx,dz);
-          if (l > 1.5) moveH(dx/l*T.INH_PULL, dz/l*T.INH_PULL);
-        }
-      }
+      if (K.act === A.SKYFALL) K.y = T.HOVER + T.SKY_RISE * Math.min(1, K.timer / 6);
+      else if (K.act === A.RAM) {
+        K.y = 0.5;
+        const dx = P.x - K.x, dz = P.z - K.z; if (Math.abs(dx) + Math.abs(dz) > 1e-3) { const l = Math.hypot(dx,dz); K.dirx = dx/l; K.dirz = dz/l; }
+      } else K.y = T.HOVER;
       if (K.timer >= K.windLen) resolveStart();
       break;
     case "RESOLVE":
       K.timer++;
-      if (K.act === A.GALE) {
-        if (!K.hitDone && eligible()) {
-          const rx = P.x-K.x, rz = P.z-K.z, along = rx*K.dirx + rz*K.dirz, perp = Math.abs(-rx*K.dirz + rz*K.dirx);
-          if (along >= 0 && along <= T.GALE_LEN && perp <= T.GALE_HALF + 0.3 && P.y <= 3 && rayClear(K.x,1,K.z,P.x,P.y+1,P.z)) {
-            K.hitDone = true; hurt(T.GALE_DMG, A.GALE, K.dirx, K.dirz, T.GALE_PUSH * T.GALE_PUSH_T);
-          }
-        }
-      } else if (K.act === A.DIVE) {
-        const f = K.timer / T.DIVE_TRAVEL;
-        const nx = K.sx + (K.px-K.sx)*f, nz = K.sz + (K.pz-K.sz)*f; let ny = K.sy + (K.py-K.sy)*f;
-        for (let q = 0; q < 4 && K.state === "RESOLVE"; q++) {
-          const [cx,cz] = PILLARS[q];
-          if (Math.abs(nx-cx) < 1.5 && Math.abs(nz-cz) < 1.5 && ny < T.PILLAR_H + 0.5) {
-            const moved = d2(P.x,P.z,K.px,K.pz);
-            if (moved >= T.DIVE_MOVED && !(K.bellUsed >> q & 1) && tick >= K.immuneUntil && !K.forced) {
-              K.bellUsed |= 1 << q; K.x = nx; K.z = nz; stun(T.DIVE_STUN, 1); K.bells++; return;
+      if (K.act === A.GUST) {
+        if (K.shotsLeft > 0 && tick >= K.shotNext && charges.length < T.MAX_CHARGES) { fireCharge(K.shotIdx++); K.shotsLeft--; K.shotNext = tick + gustGap(); }
+        if (K.shotsLeft <= 0) after();
+      } else if (K.act === A.RAM) {
+        const sp = ramSpeed(), nx = K.x + K.dirx*sp, nz = K.z + K.dirz*sp;
+        let stop = false, bell = -1;
+        PILLARS.forEach(([cx,cz], q) => { if (Math.abs(nx-cx) < 1 + T.WR && Math.abs(nz-cz) < 1 + T.WR) { stop = true; bell = q; } });
+        if (Math.hypot(nx,nz) > T.LEASH) stop = true;
+        if (!stop) {
+          if (canHit() && P.y < 4) {
+            const rx = P.x - nx, rz = P.z - nz, along = rx*K.dirx + rz*K.dirz, perp = -rx*K.dirz + rz*K.dirx;
+            if (along > -sp - 0.5 && along < 0.6 && Math.abs(perp) <= T.RAM_HALF) {
+              const s = perp >= 0 ? 1 : -1; wickHit(T.RAM_DMG, A.RAM, K.dirx*0.6 - K.dirz*s, K.dirz*0.6 + K.dirx*s, T.RAM_KB);
             }
-            ny = T.PILLAR_H + 0.5;
+          }
+          K.x = nx; K.z = nz;
+        }
+        if (stop || K.timer >= K.resLen) {
+          if (bell >= 0 && !(K.bellUsed >> bell & 1)) { K.bellUsed |= 1 << bell; K.bells++; stun(T.RAM_BELL, 1); }
+          else stun(T.RAM_STUN, 0);
+        }
+      } else if (K.act === A.UNDERTOW) {
+        const step = T.UND_PULL / T.UND_T;
+        if (canHit()) {
+          const dx = K.x - P.x, dz = K.z - P.z, l = Math.hypot(dx,dz);
+          if (l <= T.UND_R && l >= 1.2 && sees()) moveH(dx/l*step, dz/l*step);
+        }
+        if (K.timer >= K.resLen) {
+          if (canHit() && d2(P.x,P.z,K.x,K.z) <= T.SHOVE_R) { K.chain = true; K.forced = true; startAttack(A.SHOVE); K.uses[A.SHOVE]--; }
+          else after();
+        }
+      } else if (K.act === A.PINWHEEL) {
+        const beat = pinBeat();
+        K.pinA += Math.PI / 2 / beat;
+        if (K.timer % beat === 0) {
+          K.beatFlash = 4;
+          if (canHit()) {
+            const d = d2(P.x,P.z,K.x,K.z);
+            if (d >= T.PIN_R0 - 0.3 && d <= T.PIN_R1 + 0.3 && P.y < T.PIN_H) {
+              const phi = Math.atan2(P.z - K.z, P.x - K.x), Q = Math.PI/2;
+              const rel = (((phi - K.pinA) % Q) + Q) % Q, lat = Math.min(rel, Q - rel) * d;
+              if (lat <= T.PIN_ARM + 0.3) { const tx = -(P.z-K.z), tz = P.x-K.x; hurt(T.PIN_DMG, "Pinwheel", tx/d + (P.x-K.x)/d*0.5, tz/d + (P.z-K.z)/d*0.5, T.PIN_KB); }
+            }
           }
         }
-        if (K.state !== "RESOLVE") return;
-        K.x = nx; K.z = nz; K.y = ny;
-        if (K.timer >= T.DIVE_TRAVEL) {
-          if (eligible() && d2(P.x,P.z,K.px,K.pz) <= T.DIVE_R + 0.3 && Math.abs(P.y-K.py) <= 2) hurt(T.DIVE_DMG, A.DIVE, 0,0,0);
-          K.y = 0.2;
-        }
-      } else if (K.act === A.UPDRAFT) {
-        if (K.timer >= T.UPD_LIFT_T + T.UPD_FALL_T) {
-          if (P.lifted && !P.liftHit) hurt(T.UPD_DMG, A.UPDRAFT, 0,0,0);
-          P.lifted = false; K.liftOpen = false;
-        }
-      }
-      if (K.state === "RESOLVE" && K.timer >= K.resLen) {
-        const r = Math.hypot(K.x,K.z); if (r > T.LEASH) { K.x *= T.LEASH/r; K.z *= T.LEASH/r; }
-        open();
+        if (K.timer >= K.resLen) after();
       }
       break;
-    case "SINK": K.y = Math.max(0.2, K.y - 1); if (--K.timer <= 0) { K.state = "OPEN"; K.timer = cfg.open; K.hitsLeft = T.OPEN_HITS; K.y = 0.2; } break;
-    case "OPEN": if (--K.timer <= 0) { K.state = "IDLE"; K.timer = idleLen(); gliderPoint(); } break;
-    case "STUN": if (--K.timer <= 0) { K.immuneUntil = tick + T.STUN_IMMUNE; K.state = "IDLE"; K.timer = idleLen(); gliderPoint(); P.lifted = false; } break;
   }
   const r = Math.hypot(K.x,K.z); if (r > T.LEASH) { K.x *= T.LEASH/r; K.z *= T.LEASH/r; }
   K.y = clamp(K.y, 0, 8);
-  // anti-hug
-  let counting = K.state === "WIND" || K.state === "RESOLVE" || K.state === "IDLE";
-  if (K.act === A.SCORCH && K.state !== "IDLE") counting = false;
+  // anti-hug meter: +1/t within 3 blocks, -2/t outside; at the threshold Wick Shoves
+  const hugT = p3() ? Math.floor(T.HUG_T * 7 / 10) : T.HUG_T;
   if (P.alive) {
-    if (d2(P.x,P.z,K.x,K.z) < T.HUG_R) { if (counting) P.hug++; P.away = 0; } else if (++P.away >= T.HUG_CLEAR) P.hug = 0;
-    if (K.override < 0 && P.hug >= T.HUG_T && tick - K.lastHugOverride >= T.HUG_LIMIT) { K.override = A.UPDRAFT; P.hug = 0; K.lastHugOverride = tick; }
+    if (d2(P.x,P.z,K.x,K.z) < T.HUG_R && K.state !== "TRANSITION" && !K.bonus) P.hug++; else P.hug = Math.max(0, P.hug - 2);
+    if (K.override < 0 && P.hug >= hugT) K.override = A.SHOVE;
   }
+  if (K.override === A.SHOVE && (K.state === "IDLE" || (K.state === "RECOVER" && !K.bonus))) { K.lastWasOverride = false; pick(); }
 }
 
 // ---------- player ----------
 function moveH(dx, dz) {
   const steps = 4;
   for (let i = 0; i < steps; i++) {
-    const nx = P.x + dx/steps; if (!(P.y < T.PILLAR_H && inPillar(nx, P.z, 0.3))) P.x = nx;
-    const nz = P.z + dz/steps; if (!(P.y < T.PILLAR_H && inPillar(P.x, nz, 0.3))) P.z = nz;
+    const nx = P.x + dx/steps; if (!blockedAt(nx, P.z, P.y)) P.x = nx;
+    const nz = P.z + dz/steps; if (!blockedAt(P.x, nz, P.y)) P.z = nz;
   }
 }
+const PENDING = [2, T.SHOVE_DMG, T.LINE_DMG, T.RING_DMG, T.RAM_DMG, T.SHOVE_DMG, T.SKY_DMG, T.PIN_DMG];
 function voidReturn() {
+  if (P.voidStreak && tick - P.voidTick >= T.VOID_STREAK_T) P.voidStreak = 0;
+  const dmg = T.VOID_DMG << clamp(P.voidStreak, 0, 3);
+  if (P.voidStreak < 3) P.voidStreak++;
+  P.voidTick = tick;
+  if ((K.state === "WIND" || K.state === "RESOLVE") && P.exitedSeq !== K.seq) {
+    P.exitedSeq = K.seq; hurt(PENDING[K.act], ANAME[K.act] + " (pending)", 0, 0, 0);
+    if (!P.alive) return;
+  }
   let best = -1, bl = 0;
   for (let l = 0; l < 4; l++) { const d = d2(LANDINGS[l][0], LANDINGS[l][1], K.x, K.z); if (d > best) { best = d; bl = l; } }
-  P.x = LANDINGS[bl][0]; P.z = LANDINGS[bl][1]; P.y = 0; P.vy = 0; P.ground = true; P.kbLeft = 0; P.liftT = 0; P.lifted = false; P.hookLeft = 0;
-  hurt(T.RETURN_DMG, 5, 0,0,0); P.shield = tick + T.RETURN_SHIELD;
-  log("Fell off the deck: back on the far landing (-4 HP).");
+  P.x = LANDINGS[bl][0]; P.z = LANDINGS[bl][1]; P.y = 0; P.vy = 0; P.ground = true; P.kbLeft = 0; P.hookLeft = 0;
+  hurt(dmg, "void return", 0, 0, 0); P.shield = tick + T.RETURN_SHIELD;
+  log(`Fell off the deck: back on the far landing (-${dmg} HP).`);
 }
-let pendingSwing = false, pendingHook = false, pendingSoup = false, hurtFlash = 0, flashes = [];
-function flash(kind) { flashes.push({kind, t:10, x:K.x, z:K.z}); }
+let pendingSwing = false, pendingHook = false, pendingSoup = false;
 function playerUpdate() {
   if (!P.alive) return;
-  // input
   let ix = 0, iz = 0;
   if (keys.KeyW) iz -= 1; if (keys.KeyS) iz += 1; if (keys.KeyA) ix -= 1; if (keys.KeyD) ix += 1;
-  const il = Math.hypot(ix,iz); if (il) { ix /= il; iz /= il; }
+  const il = Math.hypot(ix,iz); if (il) { ix /= il; iz /= il; P.lastActive = tick; }
   const eating = tick < P.eatUntil;
   let sp = keys.ShiftLeft || keys.ShiftRight ? 0.28 : 0.216;
   if (eating) sp = 0.07;
-  if (!P.ground && P.liftT <= 0) sp *= 1.0;
-  if (il) P.lastActive = tick;
   const ox = P.x, oz = P.z;
-  if (P.liftT > 0) {
-    const up = P.liftT > T.UPD_FALL_T;
-    P.y += up ? 0.6 : -0.15;
-    if (!up && P.y <= 0) { P.y = 0; P.liftT = 1; }
-    P.ground = false; P.vy = 0;
-    moveH(ix*0.04, iz*0.04);
-    if (--P.liftT <= 0) { P.ground = P.y <= 0; }
-  } else if (P.hookLeft > 0) {
+  if (P.hookLeft > 0) {
     const dx = P.hx-P.x, dz = P.hz-P.z, l = Math.hypot(dx,dz);
     if (l < 0.6) P.hookLeft = 0; else { const s = Math.min(l, 0.7); moveH(dx/l*s, dz/l*s); P.hookLeft--; }
-  } else {
-    moveH(ix*sp, iz*sp);
-    if (keys.Space && P.ground) { P.vy = 0.42; P.ground = false; }
-    if (!P.ground) { P.vy = (P.vy - 0.08) * 0.98; P.y += P.vy; if (P.y <= 0) { P.y = 0; P.vy = 0; P.ground = true; } }
-  }
+  } else moveH(ix*sp, iz*sp);
+  if (keys.Space && P.ground) { P.vy = 0.42; P.ground = false; }
+  if (!P.ground) { P.vy = (P.vy - 0.08) * 0.98; P.y += P.vy; const top = Math.max(0, colTop(P.x,P.z)); if (P.y <= top && colTop(P.x,P.z) > -50) { P.y = top; P.vy = 0; P.ground = true; } }
   if (P.kbLeft > 0) { moveH(P.kbx, P.kbz); P.kbLeft--; }
   P.vx = P.x - ox; P.vz = P.z - oz;
-  // soup
   if (pendingSoup) { pendingSoup = false;
     if (P.soups > 0 && tick >= P.soupReady && !eating && P.hp < 20) { P.soups--; P.eatUntil = tick + T.SOUP_EAT; P.soupReady = tick + T.SOUP_CD; P.healAt = tick + T.SOUP_EAT; log(`Soup (${P.soups} left).`); }
   }
   if (P.healAt && tick >= P.healAt) { P.hp = Math.min(20, P.hp + T.SOUP_HEAL); P.healAt = 0; }
-  // hook
   if (pendingHook) { pendingHook = false;
-    const inhale = K.state === "WIND" && K.act === A.INHALE;
-    if (!inhale && tick >= P.hookReady) {
-      let dx = mouse.x - P.x, dz = mouse.z - P.z; const l = Math.hypot(dx,dz) || 1;
-      const len = Math.min(7, l); P.hx = P.x + dx/l*len; P.hz = P.z + dz/l*len;
-      if (Math.hypot(P.hx,P.hz) <= T.DECK_R && !inPillar(P.hx, P.hz, 0.3)) { P.hookLeft = 12; P.hookReady = tick + T.HOOK_CD; P.lastActive = tick; }
+    const attacking = K.state === "WIND" || K.state === "RESOLVE";
+    if (attacking) log("Hook refused: Wick is mid-attack.");
+    else if (tick >= P.hookReady) {
+      const dx = mouse.x - P.x, dz = mouse.z - P.z, l = Math.hypot(dx,dz) || 1, len = Math.min(7, l);
+      P.hx = P.x + dx/l*len; P.hz = P.z + dz/l*len;
+      if (Math.hypot(P.hx,P.hz) <= T.DECK_R - 0.8 && colTop(P.hx,P.hz) === 0) { P.hookLeft = 12; P.hookReady = tick + T.HOOK_CD; P.lastActive = tick; }
     }
   }
-  // swing
   if (pendingSwing) { pendingSwing = false;
-    P.lastSwing = tick; P.swingAnim = 5; P.lastActive = tick;
-    if (K.state === "WIND" && K.act === A.INHALE && K.windLen - K.timer > T.INH_PARRY && !K.forfeit) { K.forfeit = true; log("Swung too early: parry forfeited for this Inhale."); }
-    if (tick >= P.shield && !eating && tick - P.lastCounted >= T.GATE) {
-      // reach: eye to the nearest point of Wick's cylinder
-      const hd = Math.max(0, d2(P.x,P.z,K.x,K.z) - T.WR), eye = P.y + 1.62;
-      const vy = eye < K.y ? K.y - eye : eye > K.y + T.WH ? eye - (K.y + T.WH) : 0;
-      if (Math.hypot(hd, vy) <= T.REACH) { P.lastCounted = tick; hitWick(); }
+    P.swingAnim = 5; P.lastActive = tick;
+    if (tick >= P.shield && !eating) {
+      if (tick - P.lastCounted < T.GATE) { if (tick - P.lastCounted >= 2) P.lastCounted = tick - 2; }   // early click restarts the gate
+      else {
+        const hd = Math.max(0, d2(P.x,P.z,K.x,K.z) - T.WR), eye = P.y + 1.62;
+        const vy = eye < K.y ? K.y - eye : eye > K.y + T.WH ? eye - (K.y + T.WH) : 0;
+        if (Math.hypot(hd, vy) <= T.REACH && rayClear(P.x, eye, P.z, K.x, K.y + 1, K.z)) { P.lastCounted = tick; hitWick(); }
+      }
     }
   }
-  if (Math.hypot(P.x, P.z) > T.DECK_R + 0.5 && P.hookLeft <= 0) voidReturn();
+  if (Math.hypot(P.x, P.z) > T.DECK_R + 0.5 && P.hookLeft <= 0 && P.y < 0.5) {
+    if (colTop(P.x, P.z) < -50) { P.y -= 0.5; if (P.y < -3) voidReturn(); }
+  }
   if (P.swingAnim > 0) P.swingAnim--;
 }
 
@@ -432,116 +535,151 @@ function step() {
   if (!running || paused || ended) return;
   tick++;
   playerUpdate();
-  if (!ended) wickUpdate();
+  if (!ended) { chargesUpdate(); wickUpdate(); }
+  if (K.beatFlash > 0) K.beatFlash--; if (K.lineFlash > 0) K.lineFlash--; if (K.ringFlash > 0) K.ringFlash--;
+  pops = pops.filter(p => --p.t > 0);
   if (ended) onEnd();
 }
 function onEnd() {
   const st = document.getElementById("status");
-  if (ended === "win") st.innerHTML = `<b style="color:#4ade80">VICTORY</b> in ${(tick/20/60).toFixed(2)} min with ${P.hp} HP left. Stuns ${K.stuns} (parries ${K.parries}, bells ${K.bells}). <br>Press Enter to fight again.`;
-  else st.innerHTML = `<b style="color:#f87171">DEFEATED</b>. Wick at ${Math.round(100*K.hp/K.maxhp)}%. Press Enter to retry from phase ${checkpoint}${checkpoint===2?' (R = from phase 1)':''}.`;
+  if (ended === "win") st.innerHTML = `<b style="color:#4ade80">VICTORY</b> in ${(tick/20/60).toFixed(2)} min with ${P.hp} HP left. Stuns ${K.stuns} (bells ${K.bells}), armor deflects ${K.deflects}.<br>Press Enter to fight again.`;
+  else st.innerHTML = `<b style="color:#f87171">DEFEATED</b>. Wick at ${Math.round(100*K.hp/K.maxhp)}%. Press Enter to retry phase ${checkpoint}${checkpoint > 1 ? " (R = from phase 1)" : ""}.`;
 }
 
 // ---------- render ----------
 const cv = document.getElementById("cv"), g = cv.getContext("2d");
 const S = 22, CX = cv.width/2, CY = cv.height/2;
 const sx = x => CX + x*S, sz = z => CY + z*S;
+function drawText(s, x, y, c, size) { g.font = `bold ${size || 13}px system-ui`; g.textAlign = "center"; g.fillStyle = "#000"; g.fillText(s, x+1, y+1); g.fillStyle = c || "#fff"; g.fillText(s, x, y); }
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n>>16},${n>>8&255},${n&255},${a})`; }
+function annulus(cx, cz, r0, r1, fill) { g.beginPath(); g.arc(sx(cx), sz(cz), r1*S, 0, 7); if (r0 > 0) g.arc(sx(cx), sz(cz), r0*S, 0, 7, true); g.fillStyle = fill; g.fill("evenodd"); }
 function render() {
-  g.clearRect(0,0,cv.width,cv.height);
-  // void stars
   g.fillStyle = "#05070b"; g.fillRect(0,0,cv.width,cv.height);
-  // deck
   g.beginPath(); g.arc(CX, CY, T.DECK_R*S, 0, 7); g.fillStyle = "#3b2f25"; g.fill();
-  g.lineWidth = 3; g.strokeStyle = "#6b5643"; g.stroke();
-  // deck planks
   g.strokeStyle = "#45372b"; g.lineWidth = 1;
   for (let i = -16; i <= 16; i += 2) { const h = Math.sqrt(Math.max(0, 256 - i*i)); g.beginPath(); g.moveTo(sx(i), sz(-h)); g.lineTo(sx(i), sz(h)); g.stroke(); }
-  // lip gaps
-  g.fillStyle = "#05070b"; for (const [gx,gz] of GAPS) { g.beginPath(); g.arc(sx(gx), sz(gz), S*0.9, 0, 7); g.fill(); }
-  // landings
-  g.strokeStyle = "#8b949e55"; for (const [lx,lz] of LANDINGS) { g.strokeRect(sx(lx)-S*0.6, sz(lz)-S*0.6, S*1.2, S*1.2); }
-  // scorch safe zone marker (faint always)
-  g.beginPath(); g.arc(CX, CY, T.SCORCH_SAFE*S, 0, 7); g.strokeStyle = "#ffffff10"; g.stroke();
+  // lip (with axis gaps)
+  g.lineWidth = 6; g.strokeStyle = "#7c6650";
+  for (let q = 0; q < 4; q++) { const a0 = q * Math.PI/2 + 0.1, a1 = (q+1) * Math.PI/2 - 0.1; g.beginPath(); g.arc(CX, CY, T.DECK_R*S, a0, a1); g.stroke(); }
+  g.lineWidth = 1;
+  g.strokeStyle = "#8b949e55"; for (const [lx,lz] of LANDINGS) g.strokeRect(sx(lx)-S*0.6, sz(lz)-S*0.6, S*1.2, S*1.2);
   if (!K) { drawText("Press Enter to start", CX, CY); return; }
-  // telegraphs
-  if (K.state === "WIND" || (K.state === "RESOLVE" && K.act === A.GALE)) {
-    const prog = K.state === "WIND" ? K.timer / K.windLen : 1;
-    const a = 0.15 + 0.5 * prog;
-    if (K.act === A.GALE) {
-      g.save(); g.translate(sx(K.x), sz(K.z)); g.rotate(Math.atan2(K.dirz, K.dirx));
-      g.fillStyle = K.state === "RESOLVE" ? "rgba(147,197,253,0.8)" : `rgba(147,197,253,${a})`;
-      g.fillRect(0, -T.GALE_HALF*S, T.GALE_LEN*S, 2*T.GALE_HALF*S);
-      g.restore();
-    } else if (K.act === A.UPDRAFT) {
-      g.beginPath(); g.arc(sx(K.px), sz(K.pz), T.UPD_R*S, 0, 7); g.fillStyle = `rgba(110,231,183,${a})`; g.fill();
-      g.strokeStyle = "#6ee7b7"; g.lineWidth = 2; g.stroke();
-    } else if (K.act === A.DIVE) {
-      g.beginPath(); g.arc(sx(P.x), sz(P.z), T.DIVE_R*S, 0, 7); g.strokeStyle = `rgba(248,113,113,${0.4+0.6*prog})`; g.lineWidth = 3; g.setLineDash([6,4]); g.stroke(); g.setLineDash([]);
-      g.beginPath(); g.moveTo(sx(K.x), sz(K.z)); g.lineTo(sx(P.x), sz(P.z)); g.strokeStyle = "rgba(248,113,113,0.25)"; g.lineWidth = 1; g.stroke();
-    } else if (K.act === A.SCORCH) {
-      g.save(); g.beginPath(); g.arc(CX, CY, T.DECK_R*S, 0, 7); g.arc(CX, CY, T.SCORCH_SAFE*S, 0, 7, true);
-      g.fillStyle = `rgba(251,146,60,${K.timer > T.SCORCH_GLIDE ? 0.15 + 0.45*prog : 0.1})`; g.fill("evenodd"); g.restore();
-      g.beginPath(); g.arc(CX, CY, T.SCORCH_SAFE*S, 0, 7); g.strokeStyle = "#fde68a"; g.lineWidth = 2; g.stroke();
-    } else if (K.act === A.INHALE) {
-      const late = K.windLen - K.timer <= T.INH_PARRY;
-      g.beginPath(); g.arc(sx(K.x), sz(K.z), (3 + 10*(1-prog))*S, 0, 7); g.strokeStyle = late ? "#facc15" : "#a78bfa"; g.lineWidth = late ? 4 : 2; g.stroke();
-      if (rayClear(K.x, K.y+1.5, K.z, P.x, P.y+0.9, P.z)) { g.beginPath(); g.moveTo(sx(K.x), sz(K.z)); g.lineTo(sx(P.x), sz(P.z)); g.strokeStyle = "rgba(167,139,250,0.5)"; g.stroke(); }
+  const wind = K.state === "WIND", prog = wind ? K.timer / K.windLen : 1, a = 0.12 + 0.5 * prog, col = ACOL[K.act] || "#fff";
+  // ---- tells ----
+  if (wind || K.state === "RESOLVE") {
+    switch (K.act) {
+      case A.GUST: {   // spiral arms + fan of aim rays
+        g.save(); g.translate(sx(K.x), sz(K.z)); g.strokeStyle = rgba(col, 0.3 + 0.6*prog); g.lineWidth = 2;
+        for (let k = 0; k < 3; k++) { g.beginPath(); for (let s = 0; s < 20; s++) { const th = tick*0.4 + k*2.09 + s*0.25, rr = (0.4 + s*0.09)*S; g.lineTo(Math.cos(th)*rr, Math.sin(th)*rr); } g.stroke(); }
+        g.restore();
+        if (wind) { g.setLineDash([3,5]); g.strokeStyle = rgba(col, 0.35); g.beginPath(); g.moveTo(sx(K.x), sz(K.z)); g.lineTo(sx(P.x), sz(P.z)); g.stroke(); g.setLineDash([]); }
+        break;
+      }
+      case A.SHOVE: annulus(K.x, K.z, 0, T.SHOVE_R * (wind ? prog : 1), rgba(col, wind ? 0.35 : 0.7)); g.beginPath(); g.arc(sx(K.x), sz(K.z), T.SHOVE_R*S, 0, 7); g.strokeStyle = col; g.lineWidth = 2; g.stroke(); g.lineWidth = 1; break;
+      case A.LINE: {
+        g.save(); g.translate(sx(K.px), sz(K.pz)); g.rotate(Math.atan2(K.dirz, K.dirx));
+        g.fillStyle = rgba(col, a); g.fillRect(-T.LINE_LEN/2*S, -T.LINE_HALF*S, T.LINE_LEN*S, 2*T.LINE_HALF*S);
+        g.strokeStyle = col; g.strokeRect(-T.LINE_LEN/2*S, -T.LINE_HALF*S, T.LINE_LEN*S, 2*T.LINE_HALF*S); g.restore(); break;
+      }
+      case A.RING: annulus(K.x, K.z, T.RING_IN, T.RING_OUT, rgba(col, a)); break;
+      case A.RAM: {
+        g.save(); g.translate(sx(K.x), sz(K.z)); g.rotate(Math.atan2(K.dirz, K.dirx));
+        const len = wind ? T.RAM_LEN : Math.max(0, T.RAM_LEN - K.timer * ramSpeed());
+        g.fillStyle = rgba(col, wind ? a*0.7 : 0.3); g.fillRect(0, -T.RAM_HALF*S, len*S, 2*T.RAM_HALF*S);
+        g.strokeStyle = col; g.lineWidth = 2; g.setLineDash(wind && K.windLen - K.timer > 3 ? [6,4] : []); g.strokeRect(0, -T.RAM_HALF*S, len*S, 2*T.RAM_HALF*S); g.setLineDash([]);
+        g.beginPath(); g.moveTo(len*S, -T.RAM_HALF*S); g.lineTo((len+0.8)*S, 0); g.lineTo(len*S, T.RAM_HALF*S); g.fillStyle = col; g.fill();
+        g.restore(); g.lineWidth = 1; break;
+      }
+      case A.UNDERTOW: {
+        g.beginPath(); g.arc(sx(K.x), sz(K.z), T.UND_R*S, 0, 7); g.strokeStyle = rgba(col, 0.6); g.lineWidth = 2; g.stroke();
+        for (let k = 0; k < 3; k++) { const rr = ((1 - ((tick*0.06 + k/3) % 1)) * T.UND_R); g.beginPath(); g.arc(sx(K.x), sz(K.z), rr*S, 0, 7); g.strokeStyle = rgba(col, 0.25 + 0.3*prog); g.stroke(); }
+        g.lineWidth = 1; break;
+      }
+      case A.SKYFALL: if (wind) { g.beginPath(); g.arc(sx(K.x), sz(K.z), T.SKY_R*S, 0, 7); g.strokeStyle = rgba(col, 0.3 + 0.6*prog); g.lineWidth = 2; g.setLineDash([8,6]); g.stroke(); g.setLineDash([]); g.lineWidth = 1; } break;
+      case A.PINWHEEL: {
+        // dashed: the lines every beat strikes on; solid: the turning arms
+        const base = Math.atan2(K.dirz, K.dirx);
+        g.save(); g.translate(sx(K.x), sz(K.z));
+        for (let k = 0; k < 4; k++) { const th = base + k*Math.PI/2; g.beginPath(); g.moveTo(Math.cos(th)*T.PIN_R0*S, Math.sin(th)*T.PIN_R0*S); g.lineTo(Math.cos(th)*T.PIN_R1*S, Math.sin(th)*T.PIN_R1*S); g.strokeStyle = rgba(col, 0.45); g.lineWidth = 2*T.PIN_ARM*S; g.setLineDash([4,6]); g.globalAlpha = 0.35; g.stroke(); g.globalAlpha = 1; g.setLineDash([]); }
+        const ang = wind ? base : K.pinA, hot = K.beatFlash > 0;
+        for (let k = 0; k < 4; k++) { const th = ang + k*Math.PI/2; g.beginPath(); g.moveTo(Math.cos(th)*T.PIN_R0*S, Math.sin(th)*T.PIN_R0*S); g.lineTo(Math.cos(th)*T.PIN_R1*S, Math.sin(th)*T.PIN_R1*S); g.strokeStyle = hot ? "#fff" : rgba(col, wind ? 0.25 + 0.5*prog : 0.8); g.lineWidth = hot ? 2*T.PIN_ARM*S : 5; g.stroke(); }
+        g.restore(); g.lineWidth = 1; break;
+      }
     }
   }
-  if (K.state === "RESOLVE" && K.act === A.DIVE) { g.beginPath(); g.arc(sx(K.px), sz(K.pz), T.DIVE_R*S, 0, 7); g.fillStyle = "rgba(248,113,113,0.35)"; g.fill(); }
-  // pillars
-  for (let q = 0; q < 4; q++) {
-    const [cx,cz] = PILLARS[q];
+  if (K.lineFlash > 0) { g.save(); g.translate(sx(K.px), sz(K.pz)); g.rotate(Math.atan2(K.dirz, K.dirx)); g.fillStyle = rgba(ACOL[A.LINE], 0.15*K.lineFlash); g.fillRect(-T.LINE_LEN/2*S, -T.LINE_HALF*S, T.LINE_LEN*S, 2*T.LINE_HALF*S); g.restore(); }
+  if (K.ringFlash > 0) annulus(K.x, K.z, T.RING_IN, T.RING_OUT, rgba(ACOL[A.RING], 0.14*K.ringFlash));
+  if (K.ringR > 0) { g.beginPath(); g.arc(sx(K.sx), sz(K.sz), K.ringR*S, 0, 7); g.strokeStyle = ACOL[A.SKYFALL]; g.lineWidth = 5; g.stroke(); g.lineWidth = 1;
+    const dd = d2(P.x,P.z,K.sx,K.sz) - K.ringR; if (dd > 0 && dd < 2.5) drawText("JUMP", sx(P.x), sz(P.z) - 34, "#e879f9", 15); }
+  // pillars (gold dot: bell still unused this phase)
+  PILLARS.forEach(([cx,cz], q) => {
     g.fillStyle = "#57534e"; g.fillRect(sx(cx-1), sz(cz-1), 2*S, 2*S);
-    g.strokeStyle = (K.bellUsed >> q & 1) ? "#44403c" : "#fbbf24"; g.lineWidth = 2; g.strokeRect(sx(cx-1), sz(cz-1), 2*S, 2*S);
-    g.fillStyle = (K.bellUsed >> q & 1) ? "#44403c" : "#fbbf24"; g.beginPath(); g.arc(sx(cx), sz(cz), 4, 0, 7); g.fill();
+    const used = K.bellUsed >> q & 1;
+    g.strokeStyle = used ? "#44403c" : "#fbbf24"; g.lineWidth = 2; g.strokeRect(sx(cx-1), sz(cz-1), 2*S, 2*S);
+    g.fillStyle = used ? "#44403c" : "#fbbf24"; g.beginPath(); g.arc(sx(cx), sz(cz), 4, 0, 7); g.fill(); g.lineWidth = 1;
+  });
+  // wind charges
+  for (const c of charges) {
+    g.strokeStyle = "rgba(103,232,249,0.35)"; g.lineWidth = 3; g.beginPath(); c.trail.forEach(([x,z], i) => i ? g.lineTo(sx(x), sz(z)) : g.moveTo(sx(x), sz(z))); g.lineTo(sx(c.x), sz(c.z)); g.stroke(); g.lineWidth = 1;
+    const homing = tick - c.born < T.GUST_HOME;
+    g.beginPath(); g.arc(sx(c.x), sz(c.z), 5, 0, 7); g.fillStyle = homing ? "#67e8f9" : "#a5f3fc88"; g.fill();
+    g.beginPath(); g.arc(sx(c.x), sz(c.z), 8, tick*0.8, tick*0.8 + 4); g.strokeStyle = "#e0f2fe"; g.stroke();
   }
-  // wick shadow + body (size by height)
+  for (const p of pops) { g.beginPath(); g.arc(sx(p.x), sz(p.z), (8 - p.t)*3, 0, 7); g.strokeStyle = `rgba(224,242,254,${p.t/6})`; g.stroke(); }
+  // Wick
   g.beginPath(); g.ellipse(sx(K.x), sz(K.z), T.WR*S, T.WR*S*0.6, 0, 0, 7); g.fillStyle = "#0008"; g.fill();
-  const lift = K.y * 4;
-  let col = "#c084fc";
-  if (K.state === "OPEN" || K.state === "SINK") col = "#facc15";
-  if (K.state === "STUN") col = "#f87171";
-  if (K.state === "TRANSITION") col = "#ffffff";
-  g.beginPath(); g.arc(sx(K.x), sz(K.z) - lift, T.WR*S*1.3, 0, 7); g.fillStyle = col; g.fill();
-  g.strokeStyle = "#000"; g.lineWidth = 1; g.stroke();
-  // wick flame eye
-  g.beginPath(); g.arc(sx(K.x), sz(K.z) - lift - 3, 4, 0, 7); g.fillStyle = "#fff"; g.fill();
-  if ((K.state === "OPEN" || K.state === "STUN") && K.hitsLeft > 0) drawText(`${K.hitsLeft} hit${K.hitsLeft>1?"s":""}`, sx(K.x), sz(K.z) - lift - 24, "#fff");
-  if (K.state === "WIND") drawText(ANAME[K.act] + (K.forfeit ? " (parry lost)" : ""), sx(K.x), sz(K.z) - lift - 24, "#fde68a");
+  const lift = K.y * 4, wx = sx(K.x), wy = sz(K.z) - lift;
+  let body = "#c084fc";
+  if (K.bonus) body = "#facc15";
+  if (K.state === "TRANSITION") body = "#ffffff";
+  if (wind) body = col;
+  g.beginPath(); g.arc(wx, wy, T.WR*S*1.3, 0, 7); g.fillStyle = body; g.fill(); g.strokeStyle = "#000"; g.stroke();
+  if (armored()) { g.beginPath(); g.arc(wx, wy, T.WR*S*1.3 + 6, 0, 7); g.strokeStyle = "#93c5fd"; g.lineWidth = 4; g.stroke(); g.lineWidth = 1; drawText("ARMORED", wx, wy + 32, "#93c5fd", 11); }
+  if (K.bonus) { g.beginPath(); g.arc(wx, wy, T.WR*S*1.3 + 5 + Math.sin(tick*0.5)*2, 0, 7); g.strokeStyle = "#fde047"; g.lineWidth = 2; g.stroke(); g.lineWidth = 1; }
+  g.beginPath(); g.arc(wx, wy - 3, 4, 0, 7); g.fillStyle = "#fff"; g.fill();
+  if (wind) {   // tell progress ring + name
+    g.beginPath(); g.arc(wx, wy, T.WR*S*1.3 + 11, -1.57, -1.57 + 6.283*prog); g.strokeStyle = col; g.lineWidth = 3; g.stroke(); g.lineWidth = 1;
+    drawText(ANAME[K.act] + (K.chain ? " (chain)" : K.forced ? " (forced)" : ""), wx, wy - 30, col);
+  } else if (K.state === "STUN") drawText(`STUNNED ${K.timer} t`, wx, wy - 30, "#facc15");
+  else if (K.state === "RECOVER" && K.bonus) drawText(`OPENING ${K.timer} t`, wx, wy - 30, "#facc15");
+  else if (K.state === "RESOLVE") drawText(ANAME[K.act], wx, wy - 30, col);
   // player
   if (P.alive) {
-    const pl = P.y * 4;
+    const pl = P.y * 8;
     g.beginPath(); g.ellipse(sx(P.x), sz(P.z), 0.3*S, 0.2*S, 0, 0, 7); g.fillStyle = "#0008"; g.fill();
     g.beginPath(); g.arc(sx(P.x), sz(P.z) - pl, 0.45*S, 0, 7);
     g.fillStyle = tick < P.shield ? "#93c5fd" : hurtFlash > 0 ? "#ef4444" : "#4ade80"; g.fill(); g.strokeStyle = "#000"; g.stroke();
-    // reach ring
     g.beginPath(); g.arc(sx(P.x), sz(P.z), (T.REACH + T.WR)*S, 0, 7); g.strokeStyle = "#ffffff12"; g.stroke();
-    // swing arc
     if (P.swingAnim > 0) { const ang = Math.atan2(mouse.z-P.z, mouse.x-P.x); g.beginPath(); g.arc(sx(P.x), sz(P.z)-pl, 2*S, ang-0.7, ang+0.7); g.strokeStyle = "#fff"; g.lineWidth = 3; g.stroke(); g.lineWidth = 1; }
-    // swing readiness pie
     const ready = clamp((tick - P.lastCounted) / T.GATE, 0, 1);
     g.beginPath(); g.moveTo(sx(P.x), sz(P.z)-pl-18); g.arc(sx(P.x), sz(P.z)-pl-18, 5, -1.57, -1.57 + 6.283*ready); g.fillStyle = ready >= 1 ? "#fff" : "#888"; g.fill();
+    const hugT = p3() ? Math.floor(T.HUG_T*7/10) : T.HUG_T;
+    if (P.hug > 0) { g.fillStyle = "#f87171"; g.fillRect(sx(P.x) - 12, sz(P.z) - pl + 14, 24 * Math.min(1, P.hug/hugT), 3); }
     if (P.hookLeft > 0) { g.beginPath(); g.moveTo(sx(P.x), sz(P.z)); g.lineTo(sx(P.hx), sz(P.hz)); g.strokeStyle = "#e5e7eb"; g.stroke(); }
   }
-  // flashes
-  for (const f of flashes) { drawText(f.kind === "hit" ? "-9" : f.kind === "crit" ? "-13!" : "clang", sx(f.x) + 18, sz(f.z) - 40 - (10-f.t)*3, f.kind === "clang" ? "#9ca3af" : f.kind === "crit" ? "#f87171" : "#facc15"); }
-  // mouse
+  for (const f of flashes) {
+    const txt = f.kind === "armor" ? "ARMOR" : f.kind === "clang" ? "clang" : `-${f.n}${f.kind === "crit" ? "!" : ""}`;
+    drawText(txt, sx(f.x) + 18, sz(f.z) - 40 - (12-f.t)*3, f.kind === "armor" ? "#93c5fd" : f.kind === "clang" ? "#9ca3af" : f.kind === "crit" ? "#facc15" : "#fff");
+  }
   g.beginPath(); g.arc(sx(mouse.x), sz(mouse.z), 4, 0, 7); g.strokeStyle = "#fff8"; g.stroke();
+  drawText(`charges ${charges.length}/${T.MAX_CHARGES}`, 70, cv.height - 14, "#67e8f9", 12);
   if (paused) drawText("PAUSED", CX, 30, "#fff");
 }
-function drawText(s, x, y, c) { g.font = "bold 13px system-ui"; g.textAlign = "center"; g.fillStyle = "#000"; g.fillText(s, x+1, y+1); g.fillStyle = c || "#fff"; g.fillText(s, x, y); }
+const PHCOL = ["", "#c084fc", "#fb923c", "#f87171"];
 function hud() {
   if (!K) return;
   const p = Math.max(0, K.hp / K.maxhp);
-  document.getElementById("wkbar").style.width = (100*p) + "%";
-  document.getElementById("wkhp").textContent = `${Math.ceil(K.hp)} / ${K.maxhp} (${Math.round(100*p)}%), phase ${K.phase}, ${K.state.toLowerCase()}`;
+  const bar = document.getElementById("wkbar"); bar.style.width = (100*p) + "%"; bar.style.background = PHCOL[K.phase];
+  const ph = document.getElementById("phase"); ph.textContent = `Phase ${K.phase}`; ph.style.background = PHCOL[K.phase]; ph.style.color = "#111";
+  document.getElementById("wkhp").textContent = `${Math.ceil(K.hp)} / ${K.maxhp} (${Math.round(100*p)}%) · ${K.state.toLowerCase()}${armored() ? " · ARMORED" : ""}`;
   document.getElementById("plbar").style.width = (100*P.hp/20) + "%";
-  document.getElementById("plhp").textContent = `${P.hp} / 20 HP · soups ${P.soups}${tick < P.soupReady ? ` (cd ${Math.ceil((P.soupReady-tick)/20)}s)` : ""} · hook ${tick >= P.hookReady ? "ready" : Math.ceil((P.hookReady-tick)/20)+"s"} · ${(tick/20/60).toFixed(2)} min`;
+  document.getElementById("plhp").textContent = `${P.hp} / 20 HP · soups ${P.soups}${tick < P.soupReady ? ` (${Math.ceil((P.soupReady-tick)/20)}s)` : ""} · hook ${tick >= P.hookReady ? "ready" : Math.ceil((P.hookReady-tick)/20)+"s"} · ${(tick/20/60).toFixed(2)} min`;
   if (!ended) document.getElementById("status").innerHTML =
-    K.state === "OPEN" ? `<b style="color:#facc15">OPENING</b>: hit now (${K.timer} t left)` :
-    K.state === "STUN" ? `<b style="color:#f87171">STUNNED</b>: ${K.hitsLeft} heavy hits (${K.timer} t)` :
-    K.state === "WIND" ? `Incoming <b>${ANAME[K.act]}</b> (${K.windLen - K.timer} t)` + (K.act === A.INHALE ? (K.windLen - K.timer <= T.INH_PARRY ? ` <b style="color:#facc15">PARRY NOW</b>` : " wait for the drop…") : "") :
-    K.state === "TRANSITION" ? "Phase change…" : "";
+    armored() ? `<b style="color:#93c5fd">ARMORED</b>: ${ANAME[K.act]}. Don't swing, dodge.` :
+    K.state === "STUN" ? `<b style="color:#facc15">STUNNED</b>: hit for x1.5 (${K.timer} t)` :
+    K.state === "RECOVER" && K.bonus ? `<b style="color:#facc15">OPENING</b>: hit for x1.5 (${K.timer} t)` :
+    K.state === "WIND" ? `Incoming <b style="color:${ACOL[K.act]}">${ANAME[K.act]}</b> in ${K.windLen - K.timer} t` :
+    K.state === "TRANSITION" ? "Phase change: Wick can't be hurt." : "Wick is open: hit it.";
 }
 let acc = 0, last = performance.now();
 function frame(now) {
