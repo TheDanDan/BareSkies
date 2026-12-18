@@ -33,7 +33,7 @@ static void drag(inventory_t *inv, int type, const int *slots, int n, bool creat
 }
 
 static void layout(void) {
-    CHECK(sizeof(inventory_t) <= 96);
+    CHECK(sizeof(inventory_t) <= 112);
     CHECK(stack_limit(I_COAL) == 64 && stack_limit(I_WOODEN_AXE) == 1);
     CHECK(stack_limit(-1) == 0 && stack_limit(65535) == 0 && stack_limit(I_LOCKED) == 64);
     CHECK(inventory_index(0, 0) == INV_RESULT && inventory_index(1, 0) == INV_RESULT);

@@ -13,7 +13,8 @@
 #include "gen_data.h"
 #include "persist.h"
 #include "edits.h"
-#include "survival.h"
+#include "game.h"
+#include "game_api.h"
 
 // ---------------- packet ids (1.21.8) ----------------
 // clientbound
@@ -110,6 +111,9 @@ typedef struct {
     int32_t  tp_id;
     bool     awaiting_tp;
 
+    bool sneaking;
+    uint8_t food;
+    uint32_t swung_at, active_at, damaged_at;
     inventory_t inv;
     struct {
         int32_t x, y, z;
@@ -472,6 +476,8 @@ static void join_world(int c) {
     life_spawn(&p->life, g_world.spawn_y);
     p->x = g_world.spawn_x + 0.5; p->y = g_world.spawn_y; p->z = g_world.spawn_z + 0.5;
     p->yaw = 0; p->pitch = 0;
+    p->food = 20;
+    records_join(c);
     p->bx = p->x; p->by = p->y; p->bz = p->z;
 
     wbuf_t *w = pk(S_LOGIN);
@@ -543,6 +549,7 @@ static void join_world(int c) {
         if (i != c && s_conn[i].used && s_conn[i].in_world && s_conn[i].life.health)
             send_spawn_entity(c, &s_conn[i]);
     p->in_world = true;
+    story_join(c);
     send_spawn_entity(-1, p);
 
     static char msg[96];
@@ -561,6 +568,10 @@ static void remove_entity(int c) {
 static void leave_world(int c) {
     conn_t *p = &s_conn[c];
     if (!p->in_world) return;
+    wick_leave(c);
+    travel_leave(c);
+    combat_leave(c);
+    records_leave(c);
     p->in_world = false;
     if (p->life.health) remove_entity(c);
     wbuf_t *w = pk(S_PLAYER_INFO_REMOVE);
@@ -608,6 +619,10 @@ static void restore_block(int c, int x, int y, int z) {
 }
 
 static bool set_block(int c, int32_t x, int32_t y, int32_t z, uint16_t state) {
+    if (wick_protected(x,y,z) || story_protected(x,y,z) || storage_blocked(x,y,z)) {
+        restore_block(c,x,y,z);
+        return false;
+    }
     if (persist_read_only()) {
         system_chat(c, "World is read-only after repeated save failures.");
         restore_block(c, x, y, z);
@@ -634,6 +649,7 @@ static void mine(int c, int action, int x, int y, int z) {
     p->dig.state = 0;
     if (action == 1) return;
     if (!in_reach(p, x, y, z)) { restore_block(c, x, y, z); return; }
+    if (!action && !p->gamemode) story_strike(c,x,y,z);
     if (p->gamemode) {
         set_block(c, x, y, z, B_AIR);
         return;
@@ -668,6 +684,11 @@ static void mine(int c, int action, int x, int y, int z) {
     }
 }
 
+static bool game_use(int c, int hand, int x, int y, int z) {
+    int item = inventory_hand(&s_conn[c].inv, hand)->item;
+    return wick_use(c,item,x,y,z) || story_use(c,item,x,y,z) || travel_use(c,hand,item,x,y,z);
+}
+
 static void use_block(int c, int hand, int face, int x, int y, int z) {
     conn_t *p = &s_conn[c];
     static const int8_t off[6][3] = { {0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0} };
@@ -677,6 +698,7 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
         return;
     }
     uint16_t target = world_get_block(x, y, z);
+    if (storage_open(c,x,y,z,target) || game_use(c,hand,x,y,z)) return;
     if (target == B_CRAFTING_TABLE) { open_table(c); return; }
     if (!replaceable(target)) {
         x += off[face][0]; y += off[face][1]; z += off[face][2];
@@ -809,6 +831,7 @@ static void respawn(int c);
 static bool hurt(int c, int amount, damage_source_t source) {
     conn_t *p = &s_conn[c];
     if (!p->life.health || amount <= 0 || p->gamemode) return false;
+    p->damaged_at = s_tick;
     p->life.health -= amount < p->life.health ? amount : p->life.health;
     wbuf_t *w = pk(S_DAMAGE_EVENT);
     wb_varint(w, p->eid);
@@ -824,6 +847,7 @@ static bool hurt(int c, int amount, damage_source_t source) {
     send_health(c);
     if (p->life.health) return false;
 
+    wick_leave(c);
     int window = p->inv.window;
     // If the grid cannot be returned, retain it and reopen after respawn.
     if (inventory_close(&p->inv) && window) {
@@ -884,6 +908,7 @@ static int column_ground(int32_t x, int32_t z) {
 // then the player drops back from the sky above the same column, or above the
 // nearest island, without fall damage.
 static void void_fall(int c) {
+    if (wick_void(c)) return;
     conn_t *p = &s_conn[c];
     if (!p->gamemode && hurt(c, life_void(&p->life, net_millis()), HURT_VOID)) return;
     int32_t x = (int32_t)floor(p->x), z = (int32_t)floor(p->z);
@@ -918,6 +943,7 @@ static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
     bool grounded = rb_u8(r) & 1;
     if (r->err || !(fabs(x) <= 30000000 && fabs(z) <= 30000000 && fabs(y) <= 20000000 &&
                     fabsf(yaw) <= 10000000 && fabsf(pitch) <= 10000000)) return;
+    if (x != p->x || z != p->z || y != p->y) p->active_at = s_tick;
     p->x = x; p->y = y; p->z = z; p->yaw = yaw; p->pitch = pitch;
     if (!p->gamemode && y < p->life.peak && y >= WORLD_MIN_Y - 1 && y < WORLD_MIN_Y + WORLD_HEIGHT) {
         int bx = (int)floor(x), by = (int)floor(y), bz = (int)floor(z);
@@ -1026,7 +1052,23 @@ static void handle_play(int c, int id, rbuf_t *r) {
         }
         break;
     }
+    case 0x19: combat_interact(c, r); break;
+    case 0x2a: {
+        int flags = rb_u8(r);
+        if (!r->err && r->pos == r->len) p->sneaking = (flags & 32) != 0;
+        break;
+    }
+    case 0x40: {
+        int hand = rb_varint(r), seq = rb_varint(r);
+        rb_f32(r); rb_f32(r);
+        if (!r->err && r->pos == r->len && (unsigned)hand < 2) {
+            game_use(c,hand,0,-1,0);
+            ack_block(c,seq);
+        }
+        break;
+    }
     case C_SWING: {
+        p->swung_at = p->active_at = s_tick;
         wbuf_t *w = pk(S_ANIMATE);
         wb_varint(w, p->eid);
         wb_u8(w, rb_varint(r) == 1 ? 3 : 0);
@@ -1235,7 +1277,23 @@ static void sync_movement(int c) {
     p->byaw = p->yaw; p->bpitch = p->pitch;
 }
 
+static void game_refresh(void) {
+    for (int c=0; c<MAX_CONNS; ++c)
+        if (s_conn[c].in_world) memset(s_conn[c].sent, 0, sizeof s_conn[c].sent);
+}
+
+#include "combat.inc"
+#include "mobs.inc"
+#include "wick.inc"
+#include "story.inc"
+#include "travel.inc"
+#include "storage.inc"
+#include "smelting.inc"
+#include "records.inc"
+
 void server_init(void) {
+    memset(world_layers, 0, sizeof world_layers);
+    memset(&g_game, 0, sizeof g_game);
     memset(s_conn, 0, sizeof(s_conn));
     build_spiral();
     // Reuse the saved world if there is one; otherwise roll a random seed and save it at once,
@@ -1246,7 +1304,11 @@ void server_init(void) {
     if (!loaded) seed = net_random32() | 1u;
     world_init(seed);
     if (loaded) memcpy(g_world.phase, phase, sizeof phase);
-    else persist_save();
+    combat_init();
+    mobs_init();
+    story_init();
+    wick_init();
+    if (!loaded) persist_save();
     LOG("[BareSkies] world seed %lu: %d islands, spawn %ld %ld %ld\n",
         (unsigned long)g_world.seed, g_world.island_count,
         (long)g_world.spawn_x, (long)g_world.spawn_y, (long)g_world.spawn_z);
@@ -1256,7 +1318,16 @@ void server_tick(void) {
     uint32_t now = net_millis();
     s_tick++;
     s_world_age++;
+    records_tick();
     persist_poll(now);
+    smelting_tick();
+    storage_tick();
+    story_tick();
+    travel_tick();
+    combat_tick();
+    mobs_tick();
+    wick_tick();
+    entity_sync();
     for (int c = 0; c < MAX_CONNS; c++) {
         conn_t *p = &s_conn[c];
         if (!p->used) continue;

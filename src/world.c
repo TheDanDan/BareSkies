@@ -976,7 +976,11 @@ void chunkgen_prepare(chunkgen_t *g, int32_t cx, int32_t cz) {
     }
 }
 
+world_layer_t world_layers[LAYER_COUNT];
+
 bool chunkgen_section_maybe_nonempty(const chunkgen_t *g, int sy) {
+    for (int i=0; i<LAYER_COUNT; ++i)
+        if (world_layers[i].section && world_layers[i].section(g->cx,sy,g->cz,NULL)) return true;
     int y0 = WORLD_MIN_Y + sy * 16;
     return g->max_y >= y0 && g->min_y <= y0 + 15;
 }
@@ -1029,6 +1033,8 @@ void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out) {
         if (ly > 15) break;              // sorted by y
         out[(ly * 16 + EDIT_REC_LZ(r)) * 16 + EDIT_REC_LX(r)] = EDIT_REC_STATE(r);
     }
+    for (int i=0; i<LAYER_COUNT; ++i)
+        if (world_layers[i].section) world_layers[i].section(g->cx,sy,g->cz,out);
 }
 
 // ---------------- single-block access & edits ----------------
@@ -1056,6 +1062,11 @@ static uint16_t generated_block(int32_t x, int32_t y, int32_t z) {
 }
 
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z) {
+    for (int i=LAYER_COUNT-1; i>=0; --i) {
+        if (!world_layers[i].block) continue;
+        int b = world_layers[i].block(x,y,z);
+        if (b >= 0) return (uint16_t)b;
+    }
     int e = edits_get(x, y, z);
     return e >= 0 ? (uint16_t)e : generated_block(x, y, z);
 }

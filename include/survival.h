@@ -11,9 +11,10 @@
 // Both menus have 46 network slots. Only the hotbar, the offhand, the crafting
 // grid and the cursor hold items. The player menu shows the 2x2 grid in cells
 // 0, 1, 3 and 4 of the shared 3x3 grid, so items left there appear at the table.
+enum { WIN_PLAYER, WIN_TABLE, WIN_CHEST, WIN_FURNACE };
 enum { SLOT_COUNT = 46 };
 enum {
-    INV_RESULT = 0, INV_GRID = 1, INV_HOTBAR = 10, INV_OFFHAND = 19, INV_CURSOR = 20, INV_STORE = 21
+    INV_RESULT = 0, INV_GRID = 1, INV_HOTBAR = 10, INV_OFFHAND = 19, INV_CURSOR = 20, INV_ARMOR = 21, INV_STORE = 25
 };
 enum { INV_LOCKED = -1, INV_INVALID = -2 };
 
@@ -22,7 +23,8 @@ typedef struct {
     stack_t s[INV_STORE];
     uint32_t drag_set;  // INV_* indices collected by the drag in progress
     uint16_t state;
-    uint8_t window;     // 0 player, 1 crafting table
+    uint8_t window;     // WIN_*
+    uint8_t station;    // index in matching g_game array, valid for chest/furnace only
     uint8_t held;       // selected hotbar slot
     uint8_t drag;       // drag status (0 idle, 1 collecting) | drag type << 2
 } inventory_t;

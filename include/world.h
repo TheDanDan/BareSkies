@@ -109,3 +109,12 @@ void chunkgen_prepare(chunkgen_t *g, int32_t cx, int32_t cz);
 bool chunkgen_section_maybe_nonempty(const chunkgen_t *g, int sy);
 // Fill a 16x16x16 section (index = (y*16 + z)*16 + x) with block states.
 void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out);
+
+// Protected overlays override edits. Return -1 for no override. Optional
+// section callbacks receive out == NULL for a cheap intersection test.
+typedef struct {
+    int (*block)(int x,int y,int z);
+    bool (*section)(int cx,int sy,int cz,uint16_t *out);
+} world_layer_t;
+enum { LAYER_STORY, LAYER_WICK, LAYER_COUNT };
+extern world_layer_t world_layers[LAYER_COUNT];
