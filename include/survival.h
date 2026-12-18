@@ -3,14 +3,13 @@
 #include <stdint.h>
 #include "gen_survival.h"
 
-// Placeholder shown in locked slots (main inventory and armor). Protocol id of
+// Placeholder shown in locked slots (main inventory). Protocol id of
 // minecraft:gray_stained_glass_pane in 1.21.8 (tools/test_survival.js checks it
 // against minecraft-data). Hand-written so tools/gen_data.py stays untouched.
 #define I_LOCKED 524
 
-// Both menus have 46 network slots. Only the hotbar, the offhand, the crafting
-// grid and the cursor hold items. The player menu shows the 2x2 grid in cells
-// 0, 1, 3 and 4 of the shared 3x3 grid, so items left there appear at the table.
+// The maximum is 46 slots (player or table). Chest and furnace expose
+// their own cells followed by 27 locked slots and the nine hotbar slots.
 enum { WIN_PLAYER, WIN_TABLE, WIN_CHEST, WIN_FURNACE };
 enum { SLOT_COUNT = 46 };
 enum {
@@ -31,7 +30,11 @@ typedef struct {
 
 int stack_limit(int item);
 void stack_take(stack_t *s, int count);
-// INV_* index of a network slot, INV_LOCKED or INV_INVALID.
+static inline int inventory_slots(int window) {
+    return window == WIN_CHEST ? 45 : window == WIN_FURNACE ? 39 : SLOT_COUNT;
+}
+// Menu-relative index, INV_LOCKED or INV_INVALID. In external menus INV_GRID
+// indices address shared station slots only. Never save those over s[INV_GRID].
 int inventory_index(int window, int slot);
 // The stack the client must show in a network slot.
 stack_t inventory_view(const inventory_t *inv, int slot);

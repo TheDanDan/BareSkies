@@ -1,6 +1,6 @@
 // Inventory clicks and crafting. Click handling follows vanilla 1.21.8
 // AbstractContainerMenu.doClick, InventoryMenu and CraftingMenu, with the main
-// inventory and armor locked: they behave like slots holding an immovable item.
+// inventory locked. Those slots behave as if holding an immovable item.
 #include <stddef.h>
 #include <string.h>
 #include "game.h"
@@ -17,21 +17,35 @@ void stack_take(stack_t *s, int count) {
 static const uint8_t personal[4] = {0, 1, 3, 4}; // 2x2 cells inside the shared grid
 
 int inventory_index(int window, int slot) {
-    if (slot < 0 || slot >= SLOT_COUNT) return INV_INVALID;
-    if (!slot) return INV_RESULT;
-    if (!window) {
+    int slots = inventory_slots(window);
+    if (slot < 0 || slot >= slots) return INV_INVALID;
+    if (window == WIN_PLAYER) {
+        if (!slot) return INV_RESULT;
         if (slot <= 4) return INV_GRID + personal[slot - 1];
-        if (slot < 36) return INV_LOCKED; // armor 5-8, main 9-35
-        return slot < 45 ? INV_HOTBAR + slot - 36 : INV_OFFHAND;
+        if (slot <= 8) return INV_ARMOR + slot - 5;
+        if (slot == 45) return INV_OFFHAND;
+        slots = 45;
+    } else if (slot < slots - 36) {
+        if (window == WIN_TABLE) return slot ? INV_GRID + slot - 1 : INV_RESULT;
+        return INV_GRID + slot;
     }
-    if (slot <= 9) return INV_GRID + slot - 1;
-    return slot < 37 ? INV_LOCKED : INV_HOTBAR + slot - 37;
+    return slot < slots - 9 ? INV_LOCKED : INV_HOTBAR + slot - (slots - 9);
+}
+
+// Grid addresses are disjoint in time. This also lets a drag use one small
+// bitset. Never cache a station stack between packets, even during a drag.
+static stack_t *cell(inventory_t *inv, int i) {
+    if (i >= INV_GRID && i < INV_HOTBAR) {
+        if (inv->window == WIN_CHEST) return &g_game.chests[inv->station].slots[i - INV_GRID];
+        if (inv->window == WIN_FURNACE) return &g_game.furnaces[inv->station].slots[i - INV_GRID];
+    }
+    return &inv->s[i];
 }
 
 stack_t inventory_view(const inventory_t *inv, int slot) {
     int i = inventory_index(inv->window, slot);
     if (i == INV_LOCKED) return (stack_t){I_LOCKED, 1};
-    return i < 0 ? (stack_t){0} : inv->s[i];
+    return i < 0 ? (stack_t){0} : *cell((inventory_t *)inv, i);
 }
 
 #include "recipes.inc"
@@ -58,16 +72,17 @@ static void swap(stack_t *a, stack_t *b) {
     *b = tmp;
 }
 
-static int grid_cells(const inventory_t *inv, stack_t **cells) {
-    if (inv->window) {
-        for (int i = 0; i < 9; ++i) cells[i] = (stack_t *)&inv->s[INV_GRID + i];
+static int grid_cells(inventory_t *inv, stack_t **cells) {
+    if (inv->window == WIN_TABLE) {
+        for (int i = 0; i < 9; ++i) cells[i] = &inv->s[INV_GRID + i];
         return 9;
     }
-    for (int i = 0; i < 4; ++i) cells[i] = (stack_t *)&inv->s[INV_GRID + personal[i]];
+    for (int i = 0; i < 4; ++i) cells[i] = &inv->s[INV_GRID + personal[i]];
     return 4;
 }
 
 void inventory_update_result(inventory_t *inv) {
+    if (inv->window >= WIN_CHEST) return;
     stack_t *cells[9], grid[9];
     int n = grid_cells(inv, cells);
     for (int i = 0; i < n; ++i) grid[i] = *cells[i];
@@ -106,7 +121,7 @@ static void end_drag(inventory_t *inv) {
 
 void inventory_open_table(inventory_t *inv) {
     end_drag(inv);
-    inv->window = 1;
+    inv->window = WIN_TABLE;
     inventory_update_result(inv);
 }
 
@@ -144,10 +159,22 @@ bool inventory_close(inventory_t *inv) {
 
 // ---------------- vanilla click semantics ----------------
 
-// Unlocked storage in network slots [start, end), for moveItemStackTo.
+// Zero means read-only for this item. Equippable blocks such as carved
+// pumpkins can stack in storage, but only one can be worn.
+static int capacity(const inventory_t *inv, int i, int item) {
+    if (i <= INV_RESULT || !item) return 0;
+    if (i >= INV_ARMOR) return ITEM_INFO[item].armor_slot == 5 + i - INV_ARMOR;
+    if (i < INV_HOTBAR) {
+        if (item == I_LOG) return 0;
+        if (inv->window == WIN_FURNACE &&
+            !(i == INV_GRID ? furnace_input(item) : i == INV_GRID + 1 && furnace_fuel(item))) return 0;
+    }
+    return stack_limit(item);
+}
+
 static stack_t *range_slot(inventory_t *inv, int slot) {
     int i = inventory_index(inv->window, slot);
-    return i > INV_RESULT ? &inv->s[i] : NULL;
+    return i > INV_RESULT ? cell(inv, i) : NULL;
 }
 
 // AbstractContainerMenu.moveItemStackTo: merge into matching stacks, then put
@@ -203,19 +230,28 @@ static void quick_craft(inventory_t *inv) {
     }
 }
 
-// InventoryMenu / CraftingMenu.quickMoveStack for storage slots. True if the
-// slot changed, so the click repeats while the slot holds the same item.
-static bool quick_move_once(inventory_t *inv, int slot, stack_t *s) {
-    if (!s->count) return false;
-    if (inv->window) {
-        if (slot < 10) return move_to(inv, s, 10, 46, false);
-        if (move_to(inv, s, 1, 10, false)) return true;
-        return slot < 37 ? move_to(inv, s, 37, 46, false) : move_to(inv, s, 10, 37, false);
+// All ranges exclude the source and the locked main inventory.
+static void quick_move(inventory_t *inv, int i) {
+    stack_t *s = cell(inv, i);
+    if (!s->count) return;
+    int end = inv->window ? inventory_slots(inv->window) : 45;
+    if (i < INV_HOTBAR || i >= INV_ARMOR) {
+        bool reverse = inv->window == WIN_CHEST || (inv->window == WIN_FURNACE && i == INV_GRID + 2);
+        move_to(inv, s, end - 9, end, reverse);
+    } else if (inv->window == WIN_PLAYER) {
+        int armor = ITEM_INFO[s->item].armor_slot;
+        if (armor && !inv->s[INV_ARMOR + armor - 5].count)
+            transfer(s, &inv->s[INV_ARMOR + armor - 5], 1);
+        else if (i == INV_OFFHAND) move_to(inv, s, 36, 45, false);
+    } else if (s->item != I_LOG) {
+        if (inv->window == WIN_FURNACE) {
+            if (furnace_input(s->item)) transfer(s, cell(inv, INV_GRID), s->count);
+            else if (furnace_fuel(s->item)) transfer(s, cell(inv, INV_GRID + 1), s->count);
+        } else {
+            int first = inv->window == WIN_TABLE ? 1 : 0;
+            move_to(inv, s, first, first + 9, false);
+        }
     }
-    if (slot < 9) return move_to(inv, s, 9, 45, false);
-    if (slot < 36) return move_to(inv, s, 36, 45, false);
-    if (slot < 45) return move_to(inv, s, 9, 36, false);
-    return move_to(inv, s, 9, 45, false);
 }
 
 static void pickup_result(inventory_t *inv) {
@@ -231,17 +267,24 @@ static void pickup(inventory_t *inv, int i, int button) {
     stack_t *c = &inv->s[INV_CURSOR];
     if (i == INV_RESULT) { pickup_result(inv); return; }
     if (i < 0) return; // locked: an immovable item
-    stack_t *s = &inv->s[i];
-    if (!s->count) transfer(c, s, button ? 1 : c->count);
-    else if (!c->count) transfer(s, c, button ? (s->count + 1) / 2 : s->count);
-    else if (s->item == c->item) transfer(c, s, button ? 1 : c->count);
-    else swap(c, s);
+    stack_t *s = cell(inv, i);
+    int limit = capacity(inv, i, c->item);
+    if (!c->count) transfer(s, c, button ? (s->count + 1) / 2 : s->count);
+    else if (!limit) {
+        // A matching carried stack can collect from a furnace result.
+        if (s->item == c->item) transfer(s, c, s->count);
+    } else if (!s->count || s->item == c->item) {
+        int room = limit - s->count;
+        transfer(c, s, button && room > 0 ? 1 : room);
+    } else if (c->count <= limit) swap(c, s);
 }
 
-static bool drag_target(const inventory_t *inv, int i) {
-    if (i <= INV_RESULT) return false; // locked or result
-    const stack_t *s = &inv->s[i], *c = &inv->s[INV_CURSOR];
-    return !s->count || s->item == c->item;
+static int drag_target(inventory_t *inv, int i) {
+    stack_t *c = &inv->s[INV_CURSOR];
+    int limit = capacity(inv, i, c->item);
+    if (!limit) return 0;
+    stack_t *s = cell(inv, i);
+    return (!s->count || s->item == c->item) ? limit : 0;
 }
 
 static int popcount(uint32_t v) {
@@ -254,7 +297,8 @@ static void drag(inventory_t *inv, int slot, int button, bool creative) {
     int prev = inv->drag & 3, status = button & 3, type = (button >> 2) & 3;
     stack_t *c = &inv->s[INV_CURSOR];
     if ((prev != 1 || status != 2) && prev != status) { end_drag(inv); return; }
-    if (!c->count) { end_drag(inv); return; }
+    if (!c->count || (prev && type != inv->drag >> 2) ||
+        (type == 2 && (!creative || c->item == I_LOG))) { end_drag(inv); return; }
     if (status == 0) {
         end_drag(inv);
         if (type < 2 || (type == 2 && creative)) inv->drag = 1 | type << 2;
@@ -271,14 +315,16 @@ static void drag(inventory_t *inv, int slot, int button, bool creative) {
         if (n == 1) {
             int i = 0;
             while (!(set >> i & 1)) ++i;
-            if (type < 2) pickup(inv, i, type);
+            if (type < 2 && drag_target(inv, i)) pickup(inv, i, type);
             return;
         }
         int limit = stack_limit(c->item), each = type == 0 ? c->count / (n ? n : 1) : type == 1 ? 1 : limit;
         int left = c->count;
         for (int i = 0; i < INV_STORE; ++i) {
-            if (!(set >> i & 1) || !drag_target(inv, i) || (type != 2 && c->count < n)) continue;
-            stack_t *s = &inv->s[i];
+            if (!(set >> i & 1) || (type != 2 && c->count < n)) continue;
+            limit = drag_target(inv, i);
+            if (!limit) continue;
+            stack_t *s = cell(inv, i);
             int had = s->count, now = each + had < limit ? each + had : limit;
             left -= now - had;
             *s = (stack_t){c->item, (uint8_t)now};
@@ -293,7 +339,7 @@ static void drag(inventory_t *inv, int slot, int button, bool creative) {
 static void pickup_all(inventory_t *inv, int slot, int button) {
     stack_t *c = &inv->s[INV_CURSOR];
     int i = inventory_index(inv->window, slot);
-    if (i == INV_INVALID || !c->count || (i >= 0 && inv->s[i].count)) return;
+    if (i == INV_INVALID || !c->count || (i >= 0 && cell(inv, i)->count)) return;
     int limit = stack_limit(c->item);
     for (int pass = 0; pass < 2; ++pass)
         for (int k = 0; k < SLOT_COUNT && c->count < limit; ++k) {
@@ -306,7 +352,7 @@ static void pickup_all(inventory_t *inv, int slot, int button) {
 static void swap_hotbar(inventory_t *inv, int i, int button) {
     stack_t *h = &inv->s[button == 40 ? INV_OFFHAND : INV_HOTBAR + button];
     if (i < 0) return;
-    stack_t *s = &inv->s[i];
+    stack_t *s = cell(inv, i);
     if (i == INV_RESULT) {
         // The result can be taken into an empty slot but never replaced.
         if (s->count && !h->count) {
@@ -315,12 +361,24 @@ static void swap_hotbar(inventory_t *inv, int i, int button) {
         }
         return;
     }
-    swap(h, s);
+    if (!h->count) { swap(h, s); return; }
+    int limit = capacity(inv, i, h->item);
+    if (!limit) return;
+    if (h->count <= limit) swap(h, s);
+    else if (!s->count) transfer(h, s, limit);
+    else {
+        // A stacked helmet block displaces worn gear. Refuse if the
+        // displaced stack cannot be returned without dropping it.
+        if (!fits(inv, *s, 36, 45)) return;
+        move_to(inv, s, 36, 45, false);
+        transfer(h, s, limit);
+    }
 }
 
 static void throw_slot(inventory_t *inv, int i, int button) {
     if (i < 0) return;
-    stack_t *s = &inv->s[i];
+    stack_t *s = cell(inv, i);
+    if (s->item == I_LOG) return;
     if (i != INV_RESULT) {
         stack_take(s, button ? s->count : 1);
         return;
@@ -336,7 +394,9 @@ static void throw_slot(inventory_t *inv, int i, int button) {
 
 bool inventory_click(inventory_t *inv, int slot, int button, int mode, bool creative) {
     if (mode < 0 || mode > 6 || button < 0) return false;
-    if (slot != -999 && slot != -1 && (slot < 0 || slot >= SLOT_COUNT)) return false;
+    if (slot != -999 && slot != -1 && (slot < 0 || slot >= inventory_slots(inv->window))) return false;
+    // The result is derived, including after a save restore or recipe unlock.
+    if (slot == 0) inventory_update_result(inv);
     if (mode == 5) {
         if (button > 10) return false;
         drag(inv, slot, button, creative);
@@ -350,15 +410,11 @@ bool inventory_click(inventory_t *inv, int slot, int button, int mode, bool crea
     case 0:
     case 1:
         if (button > 1) return false;
-        if (slot == -999) stack_take(c, button ? 1 : c->count); // dropped
+        if (slot == -999 && c->item != I_LOG) stack_take(c, button ? 1 : c->count); // dropped
         else if (i == INV_INVALID) break;
         else if (mode == 0) pickup(inv, i, button);
         else if (i == INV_RESULT) quick_craft(inv);
-        else if (i > INV_RESULT) {
-            stack_t *s = &inv->s[i];
-            uint16_t item = s->item;
-            while (quick_move_once(inv, slot, s) && s->count && s->item == item) {}
-        }
+        else if (i > INV_RESULT) quick_move(inv, i);
         break;
     case 2:
         if (button > 8 && button != 40) return false;
@@ -366,14 +422,18 @@ bool inventory_click(inventory_t *inv, int slot, int button, int mode, bool crea
         swap_hotbar(inv, i, button);
         break;
     case 3:
-        if (creative && !c->count && i >= 0 && inv->s[i].count)
-            *c = (stack_t){inv->s[i].item, (uint8_t)stack_limit(inv->s[i].item)};
+        if (button != 2) return false;
+        if (creative && !c->count && i >= 0) {
+            stack_t *s = cell(inv, i);
+            if (s->count && s->item != I_LOG) *c = (stack_t){s->item, (uint8_t)stack_limit(s->item)};
+        }
         break;
     case 4:
         if (button > 1) return false;
         if (!c->count && i != INV_INVALID) throw_slot(inv, i, button);
         break;
     case 6:
+        if (button > 1) return false;
         pickup_all(inv, slot, button);
         break;
     }
