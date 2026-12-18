@@ -70,6 +70,7 @@ typedef struct {
     int wk_hp_base, wk_hp_per, wk_idle_p1, wk_idle_p2, wk_idle_p3, wk_opening;
     int hug_t;            // Shove hug-meter threshold
     int gust_n;           // charges per Gust Burst (solo)
+    int p3_tell;          // phase 3 tell length, percent of the phase 1-2 tells
     int gust_bag;         // Gust Bursts per shuffle bag (every other move: 1)
     int gust_fan;         // percent of the launch fan (0 = every charge launched straight at the target)
     int soup_credits;     // per attempt
@@ -168,7 +169,7 @@ typedef struct {
     int creative;
     int exited; float ex, ey, ez;  // pose kept for pending hits after leaving the volume
     float act_x, act_z; int act_tick, last_active;
-    int hug, away, perch, void_tick;
+    int hug, away, perch, void_tick, wind_iframe_until;
     int strat;
     int lifted, lift_hit, exited_seq, dead_at, present_ok, pending_heal, retreat_t, relog_at, was_roster;
     float hp_at_death, safe_x, safe_z;

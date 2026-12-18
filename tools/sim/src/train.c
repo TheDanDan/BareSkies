@@ -232,10 +232,58 @@ float clampf_(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
 static int wick_lim(const Policy *p, int i) { (void)p; (void)i; return 16; }
 
+// ---- hall of fame: expert-player variants that beat the boss best (human limits: reaction 4-6 t) ----
+#define HOF_MAX 6
+typedef struct { int n; BotParams p[HOF_MAX]; float win[HOF_MAX]; } Hof;
+static void hof_variant(BotParams *b, Rng *r) {
+    bot_preset(b, 2);
+#define U(lo, hi) ((lo) + rng_f(r) * ((hi) - (lo)))
+    b->react = U(4.0f, 6.0f); b->react_jit = U(0.4f, 1.0f); b->dodge = U(0.92f, 1.0f); b->strafe = U(0.88f, 1.0f);
+    b->jump = U(0.8f, 1.0f); b->greed = U(0.8f, 1.0f); b->edge_care = U(0.7f, 1.0f); b->hug_aware = U(0.85f, 1.0f);
+    b->smart = U(0.85f, 1.0f); b->punish = U(0.8f, 1.0f); b->bell_bait = U(0, 1); b->hook_dodge = U(0, 0.5f);
+    b->soup_hp = U(6, 14); b->miss = U(0.03f, 0.08f);
+#undef U
+}
+static void hof_save(const char *out, const Hof *h) {
+    char fn[512]; snprintf(fn, sizeof fn, "%s.hof", out);
+    FILE *f = fopen(fn, "w"); if (!f) return;
+    fprintf(f, "%d\n", h->n);
+    for (int i = 0; i < h->n; i++) { const float *v = (const float *)&h->p[i]; for (int q = 0; q < BP_N; q++) fprintf(f, "%.4f ", v[q]); fprintf(f, "%.3f\n", h->win[i]); }
+    fclose(f);
+}
+static void hof_load(const char *out, Hof *h) {
+    char fn[512]; snprintf(fn, sizeof fn, "%s.hof", out);
+    memset(h, 0, sizeof *h);
+    FILE *f = fopen(fn, "r"); if (!f) return;
+    if (fscanf(f, "%d", &h->n) != 1 || h->n > HOF_MAX) { h->n = 0; fclose(f); return; }
+    for (int i = 0; i < h->n; i++) { float *v = (float *)&h->p[i]; for (int q = 0; q < BP_N; q++) if (fscanf(f, "%f", &v[q]) != 1) { h->n = i; fclose(f); return; } if (fscanf(f, "%f", &h->win[i]) != 1) h->win[i] = 0; }
+    fclose(f);
+}
+// sample variants, keep the one that wins most often against the current boss
+static void hof_update(Hof *h, const Policy *wp, Rng *r, int gen) {
+    int V = 24, F = 40;
+    BotParams var[24];
+    Job *jobs = calloc(V * F, sizeof(Job));
+    for (int v = 0; v < V; v++) {
+        hof_variant(&var[v], r);
+        for (int f = 0; f < F; f++) { job_wick(&jobs[v * F + f], 600000 + (uint64_t)gen * 100 + f, 1, 2, wp); jobs[v * F + f].bp[0] = var[v]; }
+    }
+    run_jobs(jobs, V * F);
+    int best = 0; float bw = -1;
+    for (int v = 0; v < V; v++) {
+        float wsum = 0; for (int f = 0; f < F; f++) wsum += jobs[v * F + f].res.first_win + 0.3f * jobs[v * F + f].res.first_end_hp / 20;
+        if (wsum > bw) { bw = wsum; best = v; }
+    }
+    free(jobs);
+    int slot = h->n < HOF_MAX ? h->n++ : (gen / 10) % HOF_MAX;
+    h->p[slot] = var[best]; h->win[slot] = bw / F;
+}
+
 static void train_wick(int gens, const char *out, int resume) {
     Rng r = {4242};
     Policy center;
     if (resume) load_wick(out, &center); else wick_init(&center, AI_SCORER, &r);
+    Hof hof; if (resume) hof_load(out, &hof); else memset(&hof, 0, sizeof hof);
     int n = wick_nw(&center);
     float *theta = malloc(4 * n), *grad = malloc(4 * n);
     for (int i = 0; i < n; i++) theta[i] = center.w[i];
@@ -247,9 +295,10 @@ static void train_wick(int gens, const char *out, int resume) {
     float fit[64], rk[64];
     char cfn[512]; snprintf(cfn, sizeof cfn, "%s.curve.csv", out);
     FILE *cf = fopen(cfn, resume ? "a" : "w");
-    if (!resume) fprintf(cf, "gen,fitness,novice_win,inter_win,expert_win,expert_min,expert_hp\n");
+    if (!resume) fprintf(cf, "gen,fitness,novice_win,inter_win,expert_win,expert_min,expert_hp,hof_n,hof_best_win\n");
     time_t t0 = time(0);
     for (int g = 0; g < gens; g++) {
+        if (g % 10 == 0) { hof_update(&hof, &center, &r, g); hof_save(out, &hof); }
         for (int k = 0; k < (P / 2) * n; k++) eps[k] = rng_n(&r);
         Job *jobs = calloc(P * F, sizeof(Job));
         for (int c = 0; c < P; c++) {
@@ -260,9 +309,12 @@ static void train_wick(int gens, const char *out, int resume) {
                 cand[c].w[i] = (int8_t)(q > L - 1 ? L - 1 : (q < -L ? -L : q));
             }
             for (int f = 0; f < F; f++) {
-                int skill = f < 28 ? 2 : (f < 44 ? 1 : 2);
-                int np = f >= 44 ? 2 : 1;
-                job_wick(&jobs[c * F + f], (uint64_t)g * 1000 + f, np, skill, &cand[c]);
+                // 20 expert, 12 hall-of-fame players, 10 intermediate, 6 expert pairs
+                int skill = f < 32 ? 2 : (f < 42 ? 1 : 2);
+                int np = f >= 42 ? 2 : 1;
+                Job *j = &jobs[c * F + f];
+                job_wick(j, (uint64_t)g * 1000 + f, np, skill, &cand[c]);
+                if (f >= 20 && f < 32 && hof.n) j->bp[0] = hof.p[(f + g) % hof.n];
             }
         }
         run_jobs(jobs, P * F);
@@ -279,13 +331,14 @@ static void train_wick(int gens, const char *out, int resume) {
         for (int i = 0; i < n; i++) { int L = wick_lim(&center, i); theta[i] = theta[i] > L - 1 ? L - 1 : (theta[i] < -L ? -L : theta[i]); center.w[i] = (int8_t)lrintf(theta[i]); }
         if (g % 10 == 0 || g == gens - 1) {
             Stats se, si, sn;
-            eval_wick(&center, 2, 1, 200, 900000, &se);
-            eval_wick(&center, 1, 1, 200, 910000, &si);
+            eval_wick(&center, 2, 1, 300, 900000, &se);
+            eval_wick(&center, 1, 1, 300, 910000, &si);
             eval_wick(&center, 0, 1, 100, 920000, &sn);
             float bf = -1e9; for (int c = 0; c < P; c++) if (fit[c] > bf) bf = fit[c];
-            fprintf(cf, "%d,%.4f,%.3f,%.3f,%.3f,%.2f,%.1f\n", g, bf, sn.win, si.win, se.win, se.mins, se.hp); fflush(cf);
-            fprintf(stderr, "gen %4d fit %.3f | win nov %.2f int %.2f exp %.2f | exp %.1f min hp %.1f | %lds\n",
-                    g, bf, sn.win, si.win, se.win, se.mins, se.hp, (long)(time(0) - t0));
+            float hb = 0; for (int q = 0; q < hof.n; q++) if (hof.win[q] > hb) hb = hof.win[q];
+            fprintf(cf, "%d,%.4f,%.3f,%.3f,%.3f,%.2f,%.1f,%d,%.3f\n", g, bf, sn.win, si.win, se.win, se.mins, se.hp, hof.n, hb); fflush(cf);
+            fprintf(stderr, "gen %4d fit %.3f | win nov %.2f int %.2f exp %.2f | exp %.1f min hp %.1f | hof %d best %.2f | %lds\n",
+                    g, bf, sn.win, si.win, se.win, se.mins, se.hp, hof.n, hb, (long)(time(0) - t0));
             save_wick(out, &center);
         }
     }
@@ -726,7 +779,7 @@ static void apply_overrides(void) {
         if (!eq) continue;
         *eq = 0; int v = atoi(eq + 1);
 #define K(x) if (!strcmp(tok, #x)) CFG.k.x = v;
-        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_idle_p3) K(hug_t) K(gust_n) K(gust_fan) K(gust_bag) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra) K(hook_cd)
+        K(wk_hp_base) K(wk_hp_per) K(wk_idle_p1) K(wk_idle_p2) K(wk_idle_p3) K(hug_t) K(gust_n) K(gust_fan) K(gust_bag) K(p3_tell) K(soup_credits) K(weapon) K(max_attempts) K(idle_group_pct) K(group_extra) K(hook_cd)
 #undef K
         set_rule(tok, v);
     }

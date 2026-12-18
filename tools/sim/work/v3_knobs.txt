@@ -1,0 +1,1 @@
+p3_tell=80,gust_bag=1,soup_credits=5,wk_hp_base=2300,wk_hp_per=2700,wk_idle_p1=25,wk_idle_p2=21,wk_idle_p3=17

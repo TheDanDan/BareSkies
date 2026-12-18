@@ -146,6 +146,7 @@
 #define WK_GUST_KB 2.5f
 #define WK_GUST_HIT 0.15f   // charge radius, as a vanilla wind charge (+0.3 player)
 #define WK_GUST_REC 12
+#define WK_GUST_IFRAMES 10  // vanilla hurt i-frames: at most every third charge of a burst can land
 #define WK_MAX_CHARGES 10    // live wind charges per boss (2 bursts)
 // 2 Shove (anti-hug)
 #define WK_SHOVE_TELL 8

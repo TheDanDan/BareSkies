@@ -14,7 +14,7 @@ void cfg_default(Cfg *c) {
     r->caulker_invuln = r->stoker_puff = r->deckhand_gaff = r->mob_disengage = r->pressure_nostag = 1;
     Knobs *k = &c->k;
     k->wk_hp_base = WK_HP_BASE; k->wk_hp_per = WK_HP_PER; k->wk_idle_p1 = WK_IDLE_P1; k->wk_idle_p2 = WK_IDLE_P2;
-    k->gust_fan = 100; k->gust_bag = 2; k->wk_idle_p3 = WK_IDLE_P3; k->hug_t = WK_HUG_T; k->gust_n = WK_GUST_N; k->group_extra = 1;
+    k->gust_fan = 100; k->gust_bag = 2; k->p3_tell = WK_P3_TELL; k->wk_idle_p3 = WK_IDLE_P3; k->hug_t = WK_HUG_T; k->gust_n = WK_GUST_N; k->group_extra = 1;
     k->soup_credits = WK_SOUP_CREDITS; k->weapon = DMG_IRON; k->hook_cd = 240;
     k->fight_ticks_mobs = 150 * TPS; k->fight_ticks_wick = 15 * 60 * TPS;
     k->max_attempts = 1; k->reclimb_ticks = 60 * TPS;
@@ -596,7 +596,7 @@ static uint32_t wrand(World *w) { uint32_t x = w->wrng; x ^= x << 13; x ^= x >> 
 static const float PILLAR_C[4][2] = {{-7, -7}, {7, -7}, {-7, 7}, {7, 7}};
 
 static int wk_p3(const World *w) { return w->wk.phase >= 3; }
-static int tell_of(const World *w, int base) { return wk_p3(w) ? (base * WK_P3_TELL + 50) / 100 : base; }
+static int tell_of(const World *w, int base) { return wk_p3(w) ? (base * CFG.k.p3_tell + 50) / 100 : base; }
 static int rec_of(const World *w, int base) {
     if (!wk_p3(w)) return base;
     int v = (base * WK_P3_REC + 50) / 100;
@@ -664,7 +664,7 @@ static int act_ok(World *w, int a, int ti) {
     float d = dist2d(k->b.x, k->b.z, t->b.x, t->b.z);
     switch (a) {
     case WA_GUST: case WA_LINE: return 1;
-    case WA_SHOVE: return d <= WK_SHOVE_R + 1.0f;
+    case WA_SHOVE: return d <= WK_SHOVE_R + 0.5f && t->hug >= CFG.k.hug_t / 2;   // anti-hug only (the meter forces it at hug_t)
     case WA_RING: return d >= 2.0f && d <= WK_RING_OUT + 1.0f;
     case WA_RAM: return d >= 3.0f && d <= WK_RAM_LEN + 2.0f;
     case WA_UNDERTOW: return d <= WK_UND_R && ray_clear(&w->ar, k->b.x, k->b.y + 1.2f, k->b.z, t->b.x, torso(t), t->b.z);
@@ -974,7 +974,11 @@ static void charge_update(World *w, Proj *pr) {
             if (!p->roster && CFG.r.roster_fixed) continue;
             float dy = pr->y - torso(p);
             if (dist2d(p->b.x, p->b.z, pr->x, pr->z) < WK_GUST_HIT + 0.3f && fabsf(dy) < 1.1f) {
-                hurt_player(w, i, WK_GUST_DMG, A_GUST, pr->vx, pr->vz, WK_GUST_KB);
+                // vanilla hurt i-frames (10 t) apply to wind charges: a charge that lands inside them just bursts
+                if (w->tick >= p->wind_iframe_until) {
+                    hurt_player(w, i, WK_GUST_DMG, A_GUST, pr->vx, pr->vz, WK_GUST_KB);
+                    p->wind_iframe_until = w->tick + WK_GUST_IFRAMES;
+                }
                 pr->alive = 0; break;
             }
         }

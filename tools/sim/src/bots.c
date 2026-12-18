@@ -18,10 +18,10 @@ void bot_preset(BotParams *b, int skill) {
         b->skycatch = 0.2f; b->soup_hp = 6; b->greed = 0.3f; b->edge_care = 0.3f; b->panic = 0.6f; b->watch = 0.1f; b->smart = 0.2f;
         b->hug_aware = 0; b->jump = 0.15f; b->strafe = 0.25f; b->punish = 0.3f; b->armor_swing = 0.8f;
     } else if (skill == 1) { // intermediate: 350 +- 75 ms, strafes most volleys, knows some counters
-        b->react = 6.5f; b->react_jit = 1.5f; b->miss = 0.12f; b->dodge = 0.8f; b->margin = 3; b->stagger = 0.3f; b->parry = 0.5f;
-        b->early_swing = 0.3f; b->cover = 0.7f; b->scorch_in = 0.75f; b->updraft_in = 0.2f; b->bell_bait = 0.3f; b->hook_dodge = 0.2f;
-        b->skycatch = 0.6f; b->soup_hp = 9; b->greed = 0.75f; b->edge_care = 0.7f; b->panic = 0.1f; b->watch = 0.4f; b->smart = 0.7f;
-        b->hug_aware = 0.6f; b->jump = 0.6f; b->strafe = 0.75f; b->punish = 0.7f; b->armor_swing = 0.3f;
+        b->react = 6.5f; b->react_jit = 1.2f; b->miss = 0.10f; b->dodge = 0.88f; b->margin = 3; b->stagger = 0.3f; b->parry = 0.5f;
+        b->early_swing = 0.3f; b->cover = 0.7f; b->scorch_in = 0.75f; b->updraft_in = 0.2f; b->bell_bait = 0.4f; b->hook_dodge = 0.2f;
+        b->skycatch = 0.6f; b->soup_hp = 9; b->greed = 0.85f; b->edge_care = 0.75f; b->panic = 0.05f; b->watch = 0.4f; b->smart = 0.8f;
+        b->hug_aware = 0.75f; b->jump = 0.75f; b->strafe = 0.85f; b->punish = 0.8f; b->armor_swing = 0.2f;
     } else {                 // expert: 250 +- 30 ms (4-6 t), strafes and jukes, times jumps, never hugs, punishes
         b->react = 5; b->react_jit = 0.6f; b->miss = 0.05f; b->dodge = 0.97f; b->margin = 3; b->stagger = 0.8f; b->parry = 0.85f;
         b->early_swing = 0.05f; b->cover = 0.95f; b->scorch_in = 0.97f; b->updraft_in = 0.7f; b->bell_bait = 0.8f; b->hook_dodge = 0.3f;
@@ -190,11 +190,12 @@ static void wick_bot(World *w, int pi) {
             // pick an exit once (inside if it is near and the hug meter allows), then hold it until the ring fires
             if (S->side_seq != k->seq) { S->side_seq = k->seq; S->side_val = plan && dW < 4.6f && P->hug < CFG.k.hug_t / 2 ? 1 : 2; }
             if (dW > WK_RING_OUT + 1.0f) break;
-            float hold = S->side_val == 1 ? 2.0f : 7.2f;
+            float hold = S->side_val == 1 ? 2.2f : 7.2f;
             if (fabsf(dW - hold) > 0.4f) { gx = wx + ux * hold; gz = wz + uz * hold; goal_set = 1; sprint = 1; S->out_until = 0; }
             else { gx = px; gz = pz; goal_set = 1; }
             if (dW > WK_RING_IN - 0.4f && dW < WK_RING_OUT + 0.4f && left <= (S->side_val == 1 ? dW - 2.0f : 7.2f - dW) / SPRINT + bp->margin)
                 consider(&ev, 1, S->side_val == 1 ? -ux : ux, S->side_val == 1 ? -uz : uz, 1, 0, 0);
+            if (S->side_val == 1 && dW < 2.7f && dW > 1.6f) swing = 1;   // inside the ring: free hits
             break;
         }
         case WA_RAM: {
@@ -289,7 +290,11 @@ static void wick_bot(World *w, int pi) {
         if (!S->strafe_dir) S->strafe_dir = 1;
         float ax = ux, az = uz;                      // circle Wick: across the line the charges fly along
         float sx = -az * S->strafe_dir, sz = ax * S->strafe_dir;
-        if (pr_ > 11.5f && (sx * px + sz * pz) > 0) { S->strafe_dir = -S->strafe_dir; sx = -sx; sz = -sz; }   // never into the void
+        if (pr_ > 12.5f && (sx * px + sz * pz) > 0) { S->strafe_dir = -S->strafe_dir; sx = -sx; sz = -sz; }   // never into the void
+        if (pr_ > 7.5f) {   // bend the strafe inward near the rim (a knockback there is a void fall)
+            float kin = clampf((pr_ - 7.5f) / 4, 0, 1) * bp->edge_care;
+            sx -= px / pr_ * kin; sz -= pz / pr_ * kin; norm2(&sx, &sz);
+        }
         float radial = dW < 3.0f ? -0.4f : 0;        // don't close in while charges fly (shorter flight = harder to dodge)
         gx = px + (sx - ux * radial) * 3; gz = pz + (sz - uz * radial) * 3; goal_set = 1; sprint = 1;
     }
@@ -309,12 +314,12 @@ static void wick_bot(World *w, int pi) {
     if (P->hp <= bp->soup_hp && !ev.active && ci < 0 && (k->state == WS_IDLE || k->state == WS_RECOVER || k->state == WS_STUN) && P->soup_credits > 0) S->in_eat = 1;
     // default stance: circle Wick at sword reach, off the rim (a moving target beats Pressure Line and Gust)
     if (!goal_set) {
-        float pref = 3.6f + (1 - bp->greed) * 3.5f;
+        float pref = 3.35f + (1 - bp->greed) * 3.5f;   // outside the Shove (2.8) and the hug meter (3.0), one step from the Ring inside exit (2.7)
         if (!S->strafe_dir) S->strafe_dir = 1;
         // stand on the inner side of Wick: knockback then pushes toward the middle, not the void
         float vx = ux, vz = uz, wr = sqrtf(wx * wx + wz * wz);
         if (wr > 0.5f) {
-            float k2 = clampf((pr_ - 6) / 4, 0, 1) * bp->edge_care;
+            float k2 = clampf((wr - 5) / 4, 0, 1) * bp->edge_care;   // Wick near the rim: get between it and the middle
             vx = ux * (1 - k2) - wx / wr * k2; vz = uz * (1 - k2) - wz / wr * k2;
             if (fabsf(vx) + fabsf(vz) < 0.05f) { vx = ux; vz = uz; }
             norm2(&vx, &vz);
@@ -323,6 +328,7 @@ static void wick_bot(World *w, int pi) {
         if (pr_ > 10 && ((-uz * S->strafe_dir) * px + (ux * S->strafe_dir) * pz) > 0) S->strafe_dir = -S->strafe_dir;
         float circ = 1.6f * fminf(1, bp->strafe * 1.5f);
         gx = wx + vx * pref - uz * S->strafe_dir * circ; gz = wz + vz * pref + ux * S->strafe_dir * circ;
+
         sprint = dW > pref + 2;
     }
     { float rr = sqrtf(gx * gx + gz * gz), rmax = 13.5f - bp->edge_care * 3.5f; if (rr > rmax) { gx *= rmax / rr; gz *= rmax / rr; } }
@@ -335,9 +341,11 @@ static void wick_bot(World *w, int pi) {
     if (nr > 14.0f && rng_f(r) >= bp->panic * 0.1f) { float ox = px / (nr + 1e-6f), oz = pz / (nr + 1e-6f), dot = dx * ox + dz * oz; if (dot > 0) { dx -= dot * ox; dz -= dot * oz; } }
     // swing whenever in reach (experts don't swing into armor)
     float reach = reach_to_wick(P, k);
-    if (reach <= REACH - 0.1f && (!armored || rng_f(r) < bp->armor_swing) && k->state != WS_TRANSITION) swing = 1;
+    // swing on the tick the counted-hit gate opens (one tick of facing Wick), sprint the other 11
+    int gate = t - P->last_counted >= T_COUNTED_GATE;
+    if (gate && reach <= REACH - 0.1f && (!armored || rng_f(r) < bp->armor_swing) && k->state != WS_TRANSITION) swing = 1;
     if (ev.active && ev.ttf < 3) swing = 0;
-    if (strafing && (cd < 9 || dW < 6) && S->plan[WSLOT]) swing = 0;   // sprint (a swing would drop to walking)
+    if (strafing && cd < 2.5f && S->plan[WSLOT]) swing = 0;   // a charge is about to arrive: keep the sprint
     float yaw = atan2f(wz - pz, wx - px);
     if (sprint && (dx || dz)) { float c = dx * cosf(yaw) + dz * sinf(yaw); if (c < 0.5f) { if (!swing) yaw = atan2f(dz, dx); else sprint = 0; } }
     S->in_dx = dx; S->in_dz = dz; S->in_sprint = sprint; S->in_yaw = yaw; S->in_jump = jump;
