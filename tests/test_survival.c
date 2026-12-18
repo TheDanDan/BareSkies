@@ -495,7 +495,8 @@ static int property(const int *items, int kinds, int (*weight)(int), bool drops,
 }
 
 static void conservation(void) {
-    const int plain[] = {I_DIRT, I_APPLE, I_STONE_AXE, I_DIAMOND, I_WHEAT_SEEDS};
+    // None of these is a recipe ingredient (apples make soup, diamonds armor).
+    const int plain[] = {I_DIRT, I_GRASS_BLOCK, I_STONE_AXE, I_OAK_SAPLING, I_WHEAT_SEEDS};
     CHECK(!property(plain, 5, one, true, 200, 2));
     // Wood never vanishes. Crafting results are taken by clicks, shift-clicks,
     // hotbar swaps and collected into stacks.
