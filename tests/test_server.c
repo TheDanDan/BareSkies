@@ -555,7 +555,11 @@ static void replay_drags(int count) {
            " %d resynced: they targeted now-locked slots\n", drags - locked, result_syncs, locked);
 }
 
+#include "inventory.inc"
+
 int main(int argc, char **argv) {
+    server_init();
+    inventory_packets();
     server_init();
     admission();
     play();
