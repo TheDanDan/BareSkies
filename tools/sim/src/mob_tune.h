@@ -115,8 +115,8 @@
 // ---------- Wick, the Sky Guardian (v3: arena-chosen kit, owner amendment #3) ----------
 // Always hittable except ARMORED moves (Keel Ram tell+charge, Skyfall while airborne) and the phase transition.
 // Phase 3 = phase 2 kit with tells and recoveries x0.7 (recovery min 6 t) and the listed speed-ups.
-#define WK_HP_BASE 2400      // TUNE
-#define WK_HP_PER 2000       // TUNE (per extra roster member)
+#define WK_HP_BASE 2300      // TUNE (final v3)
+#define WK_HP_PER 2700       // TUNE (final v3, per extra roster member)
 #define WK_P2_FRAC 0.66f
 #define WK_P3_FRAC 0.33f
 #define WK_TRANSITION 30     // invulnerable, glides to centre
@@ -124,13 +124,13 @@
 #define WK_R 0.75f
 #define WK_H 2.5f
 #define WK_LEASH 14.0f
-#define WK_IDLE_P1 6         // TUNE: gap after a recovery, phase 1/2/3
-#define WK_IDLE_P2 5
-#define WK_IDLE_P3 4
+#define WK_IDLE_P1 31        // TUNE: gap after a recovery, phase 1/2/3 (final v3)
+#define WK_IDLE_P2 26
+#define WK_IDLE_P3 21
 #define WK_GLIDE 0.20f       // drift speed (a sprint is 0.28)
 #define WK_GLIDE_DIST 5.0f
 #define WK_STUN_MULT 1.5f    // stuns and the Pinwheel opening: x1.5 damage, floored
-#define WK_P3_TELL 70        // percent
+#define WK_P3_TELL 80        // percent (kit said 70; at 70 tells drop under human reaction + one step)
 #define WK_P3_REC 70
 #define WK_P3_REC_MIN 6
 // 1 Gust Burst (signature)
@@ -213,7 +213,7 @@
 #define WK_RETURN_SHIELD 20
 #define WK_VOID_DMG 3        // 3/6/12/24 in a streak (game rule, include/survival.h)
 #define WK_VOID_STREAK_T 2400
-#define WK_SOUP_CREDITS 2
+#define WK_SOUP_CREDITS 4
 #define WK_SOUP_CD 400
 #define WK_SOUP_HEAL 8
 #define WK_SOUP_EAT 32

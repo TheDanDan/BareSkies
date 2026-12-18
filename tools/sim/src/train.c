@@ -102,7 +102,7 @@ typedef struct {
     float dmg_by[NSRC], dealt;
     int edits_refused, edits_tried, parries, staggers, bell, upd, parry_stuns, overrides;
     int wick_uses[WA_N];
-    int path_void;
+    int path_void, nroster;
 } Job;
 
 static Job *g_jobs; static int g_njobs; static volatile long g_next;
@@ -113,7 +113,9 @@ static void run_job(Job *j) {
     else world_mobs(w, j->seed, j->kinds, j->nk, j->bp, j->strat[0], j->mpol);
     world_run(w);
     j->res = w->res;
-    memset(j->dmg_by, 0, sizeof j->dmg_by); j->dealt = 0; j->parries = 0;
+    memset(j->dmg_by, 0, sizeof j->dmg_by); j->dealt = 0; j->parries = 0; j->nroster = 0;
+    for (int i = 0; i < w->np; i++) j->nroster += w->p[i].was_roster;
+    if (!j->nroster) j->nroster = 1;
     for (int i = 0; i < w->np; i++) {
         for (int k = 0; k < NSRC; k++) j->dmg_by[k] += w->p[i].dmg_from[k];
         j->dealt += w->p[i].dealt; j->parries += w->p[i].parries;
@@ -181,7 +183,7 @@ static void stats_of(Job *jobs, int n, Stats *s) {
         s->killed_mobs += r->mobs_killed; s->despawned += r->mobs_despawned;
         s->prog += 1 - r->wick_frac; s->secs += r->first_ticks / (float)TPS;
         for (int a = 0; a < A_NATK; a++) s->uses[a] += r->uses[a];
-        for (int k = 0; k < NSRC; k++) { s->dmg_by[k] += j->dmg_by[k]; s->dmg += j->dmg_by[k] / j->np; }
+        for (int k = 0; k < NSRC; k++) { s->dmg_by[k] += j->dmg_by[k]; s->dmg += j->dmg_by[k] / j->nroster; }
     }
     s->dmg /= n; s->prog /= n; s->secs /= n;
     s->mins = nw ? s->mins / nw : 0; s->hp = nw ? s->hp / nw : 0;
@@ -529,7 +531,7 @@ static void cheese_wick_row(const Policy *wp, int strat, const char *rule, int n
         Job *jobs = calloc(n, sizeof(Job));
         int refused = 0, tried = 0;
         for (int f = 0; f < n; f++) {
-            job_wick(&jobs[f], HELDOUT + 7000000 + strat * 10000 + f, np, 2, wp);
+            job_wick(&jobs[f], HELDOUT + 7000000 + f, np, 2, wp);
             jobs[f].strat[0] = strat;
             if (np > 1) jobs[f].strat[1] = alt_strat;
         }

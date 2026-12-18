@@ -1,0 +1,71 @@
+
+### Cheese suite: Wick (expert-level adversarial bots, up to 3 attempts with phase checkpoints, 600 fights per row)
+
+Honest expert baseline: attempt-1 win 85%, win within 3 attempts 100%, 3.88 min to win, 44.4 damage taken.
+
+| exploit | rule | rule state | attempt-1 win | win in 3 attempts | min to win | dmg taken/attempt-run | result |
+|---|---|---|---|---|---|---|---|
+| pillar up | edit_lock | on | 86% | 100% | 3.86 | 43.6 | PASS |
+|  | edits refused | 1800 / 1800 |  |  |  |  |
+| pillar up | edit_lock | OFF (exploit) | 0% | 0% | 0.00 | 77.0 | contained by AI |
+|  | edits refused | 0 / 1800 |  |  |  |  |
+| dig down | edit_lock | on | 86% | 100% | 3.86 | 43.6 | PASS |
+|  | edits refused | 1800 / 1800 |  |  |  |  |
+| dig down | edit_lock | OFF (exploit) | 0% | 0% | 0.00 | 74.1 | contained by AI |
+|  | edits refused | 0 / 35796 |  |  |  |  |
+| box in | edit_lock | on | 0% | 0% | 0.00 | 84.3 | PASS |
+|  | edits refused | 3000 / 3000 |  |  |  |  |
+| box in | edit_lock | OFF (exploit) | 0% | 0% | 0.00 | 60.0 | contained by AI |
+|  | edits refused | 0 / 3000 |  |  |  |  |
+| wall Wick off | edit_lock | on | 85% | 100% | 3.88 | 44.4 | PASS |
+|  | edits refused | 41091 / 41091 |  |  |  |  |
+| wall Wick off | edit_lock | OFF (exploit) | 2% | 22% | 6.92 | 128.9 | contained by AI |
+|  | edits refused | 0 / 74163 |  |  |  |  |
+| void hop / lip | pending_hits | on | 0% | 0% | 0.00 | 93.6 | PASS |
+| void hop / lip | pending_hits | OFF (exploit) | 0% | 0% | 0.00 | 93.8 | contained by AI |
+| void hop / lip | landing_return | on | 0% | 0% | 0.00 | 93.6 | PASS |
+| void hop / lip | landing_return | OFF (exploit) | 0% | 0% | 0.00 | 92.8 | contained by AI |
+| Hook onto pillar top | anchor_limit | on | 75% | 100% | 4.20 | 49.0 | PASS |
+| Hook onto pillar top | anchor_limit | OFF (exploit) | 0% | 0% | 0.00 | 63.2 | contained by AI |
+| Hook out of every attack | - | on | 86% | 100% | 3.91 | 44.3 | PASS |
+| retreat to heal (leash reset) | roster_fixed | on | 57% | 100% | 4.45 | 49.8 | PASS |
+| retreat to heal (leash reset) | roster_fixed | OFF (exploit) | 100% | 100% | 3.77 | 44.9 | EXPLOIT (rule needed) |
+| die on purpose | roster_fixed | on | 34% | 87% | 4.89 | 56.8 | PASS |
+| die on purpose | roster_fixed | OFF (exploit) | 100% | 100% | 3.83 | 48.4 | EXPLOIT (rule needed) |
+| relog to heal (E3) | health_persist | on | 23% | 80% | 5.17 | 50.5 | PASS |
+| relog to heal (E3) | health_persist | OFF (exploit) | 100% | 100% | 3.67 | 41.8 | EXPLOIT (rule needed) |
+| autoclicker (20 cps) | counted_gate | on | 0% | 0% | 0.00 | 152.2 | PASS |
+| autoclicker (20 cps) | counted_gate | OFF (exploit) | 96% | 100% | 2.94 | 35.1 | EXPLOIT (rule needed) |
+| armor spam (swing through Keel Ram / Skyfall) | dmg_windows | on | 0% | 87% | 6.50 | 118.4 | PASS |
+| armor spam (swing through Keel Ram / Skyfall) | dmg_windows | OFF (exploit) | 0% | 92% | 6.18 | 111.7 | contained by AI |
+| camp / out-range | - | on | 0% | 0% | 0.00 | 157.2 | PASS |
+| /gamemode creative (E2) | fight_lock | on | 88% | 100% | 3.82 | 42.3 | PASS |
+| /gamemode creative (E2) | fight_lock | OFF (exploit) | 0% | 0% | 0.00 | 0.0 | contained by AI |
+|  | honest expert pair: attempt-1 80%, 3 attempts 100%, 4.73 min |  |  |  |  |  |
+| honest | - | on | 1% | 96% | 10.56 | 98.4 | PASS |
+|  | (row above: an expert plus an idle alt, compared with the expert alone) |  |  |  |  |  |
+| honest | roster_fixed | on | 86% | 100% | 3.86 | 44.1 | PASS |
+| honest | roster_fixed | OFF (exploit) | 100% | 100% | 2.21 | 46.0 | EXPLOIT (rule needed) |
+|  | (row above: summon solo, a friend walks in after the snapshot; compared with the expert alone) |  |  |  |  |  |
+| Lullaby safe spot | geometry | on | ring spots exposed to the centre Gale: 48 / 48 | covered ring spots: 0 |  | PASS |
+
+### Cheese suite: ordinary mobs (expert-level bots, 600 fights per row)
+
+| exploit | rule | rule state | kills | despawns | end HP | result |
+|---|---|---|---|---|---|---|
+| pillar up (1 Deckhand) | deckhand_gaff | on | kills 93% (honest 99%) | despawned 0.07 | end HP 18.2 | PASS |
+| pillar up (1 Deckhand) | deckhand_gaff | OFF (exploit) | kills 93% (honest 99%) | despawned 0.07 | end HP 20.0 | contained |
+| pillar up (3 mixed mobs) | mob_disengage | on | kills 43% (honest 96%) | despawned 0.60 | end HP 8.2 | PASS |
+| pillar up (3 mixed mobs) | mob_disengage | OFF (exploit) | kills 44% (honest 96%) | despawned 0.00 | end HP 8.4 | contained |
+| ledge out of reach (1 Bolter) | mob_disengage | on | kills 1% (honest 94%) | despawned 0.99 | end HP 20.0 | PASS |
+| ledge out of reach (1 Bolter) | mob_disengage | OFF (exploit) | kills 1% (honest 94%) | despawned 0.00 | end HP 20.0 | contained |
+| box in (3 mixed mobs) | - | on | kills 10% (honest 96%) | despawned 1.55 | end HP 17.9 | PASS |
+| stare at Caulker (1 Caulker) | caulker_invuln | on | kills 97% (honest 97%) | despawned 0.01 | end HP 14.2 | PASS |
+| stare at Caulker (1 Caulker) | caulker_invuln | OFF (exploit) | kills 97% (honest 97%) | despawned 0.01 | end HP 20.0 | contained |
+| stare at Caulker (1 Caulker) | pressure_nostag | on | kills 97% (honest 97%) | despawned 0.01 | end HP 14.2 | PASS |
+| stare at Caulker (1 Caulker) | pressure_nostag | OFF (exploit) | kills 97% (honest 97%) | despawned 0.01 | end HP 20.0 | contained |
+| hug Stoker (1 Stoker) | stoker_puff | on | kills 97% (honest 97%) | despawned 0.03 | end HP 18.8 | PASS |
+| hug Stoker (1 Stoker) | stoker_puff | OFF (exploit) | kills 93% (honest 97%) | despawned 0.07 | end HP 19.0 | contained |
+| autoclicker (20 cps) (3 mixed mobs) | counted_gate | on | kills 97% (honest 96%) | despawned 0.09 | end HP 18.4 | PASS |
+| autoclicker (20 cps) (3 mixed mobs) | counted_gate | OFF (exploit) | kills 97% (honest 96%) | despawned 0.09 | end HP 18.6 | contained |
+| lure non-charging mobs into the void (novice, no knockback tricks) | steering | on | void deaths 0.03/fight (all from player knockback) |  |  | INFO |

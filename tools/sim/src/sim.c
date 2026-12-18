@@ -14,7 +14,7 @@ void cfg_default(Cfg *c) {
     r->caulker_invuln = r->stoker_puff = r->deckhand_gaff = r->mob_disengage = r->pressure_nostag = 1;
     Knobs *k = &c->k;
     k->wk_hp_base = WK_HP_BASE; k->wk_hp_per = WK_HP_PER; k->wk_idle_p1 = WK_IDLE_P1; k->wk_idle_p2 = WK_IDLE_P2;
-    k->gust_fan = 100; k->gust_bag = 2; k->p3_tell = WK_P3_TELL; k->wk_idle_p3 = WK_IDLE_P3; k->hug_t = WK_HUG_T; k->gust_n = WK_GUST_N; k->group_extra = 1;
+    k->gust_fan = 100; k->gust_bag = 1; k->p3_tell = WK_P3_TELL; k->wk_idle_p3 = WK_IDLE_P3; k->hug_t = WK_HUG_T; k->gust_n = WK_GUST_N; k->group_extra = 1;
     k->soup_credits = WK_SOUP_CREDITS; k->weapon = DMG_IRON; k->hook_cd = 240;
     k->fight_ticks_mobs = 150 * TPS; k->fight_ticks_wick = 15 * 60 * TPS;
     k->max_attempts = 1; k->reclimb_ticks = 60 * TPS;
@@ -1254,7 +1254,11 @@ static void player_swing(World *w, int pi, int target) {
     Wick *k = &w->wk;
     if (target < 0) return;
     if (w->tick < p->shield_until || w->tick < p->eat_until) return;
-    if (CFG.r.counted_gate && w->tick - p->last_counted < T_COUNTED_GATE) return;
+    if (CFG.r.counted_gate && w->tick - p->last_counted < T_COUNTED_GATE) {
+        // v3: like the vanilla attack cooldown, a swing before the gate opens restarts it (spam clicking lands nothing)
+        if (deck(w) && w->tick - p->last_counted >= 2) p->last_counted = w->tick - 2;
+        return;
+    }
     if (!CFG.r.counted_gate && w->tick - p->last_counted < 10) return;  // vanilla i-frames
     if (!p->roster && deck(w) && CFG.r.roster_fixed) return;
     float cx, cz, r, y0, h;
@@ -1324,7 +1328,8 @@ static void player_apply(World *w, int pi) {
         }
         if (p->pending_heal && w->tick >= p->eat_until) { p->hp = fminf(20, p->hp + WK_SOUP_HEAL); p->pending_heal = 0; }
         if (s->in_hook && w->tick >= p->hook_ready) {
-            if (dist2d(px0, pz0, s->hook_tx, s->hook_tz) <= 20 && hook_anchor_ok(w, s->hook_tx, s->hook_ty, s->hook_tz)) {
+            int telling = deck(w) && w->wk.active && (w->wk.state == WS_WIND || w->wk.state == WS_RESOLVE);   // v3 rule: no Hook during Wick's attacks
+            if (!telling && dist2d(px0, pz0, s->hook_tx, s->hook_tz) <= 20 && hook_anchor_ok(w, s->hook_tx, s->hook_ty, s->hook_tz)) {
                 p->hook_left = 12; p->hook_x = s->hook_tx; p->hook_y = s->hook_ty; p->hook_z = s->hook_tz; p->hook_ready = w->tick + ((deck(w) && CFG.k.hook_cd) ? CFG.k.hook_cd : 60);
             }
         }

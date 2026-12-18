@@ -344,12 +344,19 @@ static void wick_bot(World *w, int pi) {
     // swing on the tick the counted-hit gate opens (one tick of facing Wick), sprint the other 11
     int gate = t - P->last_counted >= T_COUNTED_GATE;
     if (gate && reach <= REACH - 0.1f && (!armored || rng_f(r) < bp->armor_swing) && k->state != WS_TRANSITION) swing = 1;
-    if (ev.active && ev.ttf < 3) swing = 0;
-    if (strafing && cd < 2.5f && S->plan[WSLOT]) swing = 0;   // a charge is about to arrive: keep the sprint
+    if (ev.active && ev.ttf < 3 && rng_f(r) > bp->greed) swing = 0;   // greedy players click anyway: a swing costs one tick of facing
     float yaw = atan2f(wz - pz, wx - px);
-    if (sprint && (dx || dz)) { float c = dx * cosf(yaw) + dz * sinf(yaw); if (c < 0.5f) { if (!swing) yaw = atan2f(dz, dx); else sprint = 0; } }
+    if (sprint && (dx || dz)) {
+        float c = dx * cosf(yaw) + dz * sinf(yaw);
+        if (c < 0.5f) {
+            if (swing && rng_f(r) < bp->smart) swing = 0;   // keep the sprint; the click below still lands if Wick is in front
+            if (!swing) yaw = atan2f(dz, dx); else sprint = 0;
+        }
+    }
     S->in_dx = dx; S->in_dz = dz; S->in_sprint = sprint; S->in_yaw = yaw; S->in_jump = jump;
     if (swing && t - P->last_counted >= T_COUNTED_GATE) S->in_swing = TGT_WICK;
+    // players click whenever the gate is open, even without turning to Wick: it lands if Wick happens to be in front
+    else if (t - P->last_counted >= T_COUNTED_GATE && (!armored || rng_f(r) < bp->armor_swing) && rng_f(r) < bp->greed) S->in_swing = TGT_WICK;
     if (hook) { S->in_hook = 1; S->hook_tx = hx; S->hook_ty = 0; S->hook_tz = hz; }
     if (bp->hug_aware == 0 && dW < 3.5f && rng_f(r) < 0.15f && S->in_swing == -1) S->in_swing = TGT_WICK;   // novices flail
 }
