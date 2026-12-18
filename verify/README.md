@@ -8,6 +8,7 @@
 - `Palette.single`, `indirect` and `direct` prove the three width choices. For 2–256 entries the loop gives ceil(log₂ n), expressed as floor(log₂(n − 1)) + 1, before applying the minimum of 4. The direct width of 15 holds state ID 27945.
 
 [Inventory.lean](Inventory.lean) proves that bounded transfers and sequences of transfers conserve the item count, and that a batch moves completely when there is enough room.
+[Smelting.lean](Smelting.lean) models a furnace tick: ore and ingots are conserved, output stays within a stack, cook progress stays under 200, fuel is spent only when something can smelt, and one coal or log smelts exactly eight or two.
 
 These are mathematical models. They use division and remainder for shifts and masks, and radix arithmetic for disjoint fields. There is no formal equivalence proof for the C implementation, memory safety or world generation. The host test compares real C output with Lean fixtures, including private chunk writers via a capture stub. It also checks randomized round trips, deterministic generation and edit handling.
 

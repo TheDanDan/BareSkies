@@ -1,8 +1,11 @@
 name = "bareskies"
-defaultTargets = ["Model", "Inventory", "vectors"]
+defaultTargets = ["Model", "Inventory", "Smelting", "vectors"]
 
 [[lean_lib]]
 name = "Model"
+
+[[lean_lib]]
+name = "Smelting"
 
 [[lean_exe]]
 name = "vectors"

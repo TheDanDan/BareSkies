@@ -6,6 +6,7 @@
 #include "game.h"
 
 int stack_limit(int item) {
+    if (item == I_SOUP) return 4; // story soup; vanilla mushroom stew stacks to 1
     return item > 0 && item < (int)(sizeof ITEM_INFO / sizeof *ITEM_INFO) ? ITEM_INFO[item].limit : 0;
 }
 
@@ -93,6 +94,8 @@ void inventory_update_result(inventory_t *inv) {
 static void consume_ingredients(inventory_t *inv) {
     stack_t *cells[9];
     int n = grid_cells(inv, cells);
+    inventory_update_result(inv); // the grid is still whole: this is what was crafted
+    g_game.story.gear |= craft_gear(inv->s[INV_RESULT].item);
     for (int i = 0; i < n; ++i) stack_take(cells[i], 1);
     inventory_update_result(inv);
 }
@@ -395,8 +398,6 @@ static void throw_slot(inventory_t *inv, int i, int button) {
 bool inventory_click(inventory_t *inv, int slot, int button, int mode, bool creative) {
     if (mode < 0 || mode > 6 || button < 0) return false;
     if (slot != -999 && slot != -1 && (slot < 0 || slot >= inventory_slots(inv->window))) return false;
-    // The result is derived, including after a save restore or recipe unlock.
-    if (slot == 0) inventory_update_result(inv);
     if (mode == 5) {
         if (button > 10) return false;
         drag(inv, slot, button, creative);
@@ -404,6 +405,9 @@ bool inventory_click(inventory_t *inv, int slot, int button, int mode, bool crea
         return true;
     }
     if (inv->drag) { end_drag(inv); return true; } // swallowed, like vanilla
+    // Craft only what the grid makes now: a story flag or a restored grid can
+    // leave the preview stale. The client then mispredicts and is resynced.
+    inventory_update_result(inv);
     stack_t *c = &inv->s[INV_CURSOR];
     int i = inventory_index(inv->window, slot);
     switch (mode) {
