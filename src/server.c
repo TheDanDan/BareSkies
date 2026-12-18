@@ -825,6 +825,10 @@ typedef enum {
 } damage_source_t;
 
 static void respawn(int c);
+// Set by combat around hurt(): attacker entity id, tilt yaw and killer name.
+static int32_t s_hurt_by;
+static float s_hurt_yaw;
+static const char *s_hurt_killer;
 
 // Returns true if the player died. Death respawns at once at spawn, keeping
 // the inventory (no death screen).
@@ -836,13 +840,13 @@ static bool hurt(int c, int amount, damage_source_t source) {
     wbuf_t *w = pk(S_DAMAGE_EVENT);
     wb_varint(w, p->eid);
     wb_varint(w, source);
-    wb_varint(w, 0);
-    wb_varint(w, 0);
+    wb_varint(w, s_hurt_by ? s_hurt_by + 1 : 0);
+    wb_varint(w, s_hurt_by ? s_hurt_by + 1 : 0);
     wb_bool(w, false);
     pk_broadcast(-1);
     w = pk(S_HURT_ANIMATION);
     wb_varint(w, p->eid);
-    wb_f32(w, 0);
+    wb_f32(w, s_hurt_yaw);
     pk_broadcast(-1);
     send_health(c);
     if (p->life.health) return false;
@@ -856,9 +860,10 @@ static bool hurt(int c, int amount, damage_source_t source) {
     }
     p->dig.state = 0;
     static char message[80];
-    snprintf(message, sizeof message, "%s %s", p->name,
-             source == HURT_VOID ? "fell out of the world" :
-             source == HURT_FALL ? "fell from a high place" : "died");
+    if (s_hurt_killer) snprintf(message, sizeof message, "%s was slain by %s", p->name, s_hurt_killer);
+    else snprintf(message, sizeof message, "%s %s", p->name,
+                  source == HURT_VOID ? "fell out of the world" :
+                  source == HURT_FALL ? "fell from a high place" : "died");
     w = pk(S_COMBAT_DEATH);
     wb_varint(w, p->eid);
     wb_text(w, message);
