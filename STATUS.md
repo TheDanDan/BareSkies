@@ -4,18 +4,18 @@ Integration owner Codex on t3/full-survival-progression, based on main 3950d8e.
 Do not push main or modify t3/mob-ai-combat-training. Only the integrator edits this file.
 Clean base passed all eight suites. Pico Release text 105308 B, data 0, BSS 92080 B.
 Hard final limits 262144 flash and 143360 RAM. Count shared allocations once.
-Next step is parallel implementation from the shared contracts, then review, gated merges, hardware tests.
+Shared contract b87ed75 passed 8/8, Pico 106372/94452 B. All workers started from that commit. Next review each completed branch, stage a combined build before committing each merge, measure size, then flash COM5 and test via USB. Baseline bridge on port 25565 must be stopped before flashing. Training merge pending STATUS on origin/t3/mob-ai-combat-training.
 
 | Stream | Owner | Branch | State | Next | Added flash/RAM KiB |
 |---|---|---|---|---|---|
-| Inventory | Codex | pending | ready | storage.inc, inventory.c, server menus | 8/1 |
-| Recipes | Sonnet | pending | ready | recipes.inc and smelting.inc | 14/2 incl stations |
-| Combat | Opus | pending | ready | combat.inc, entities and melee | 16/6 |
-| Ordinary mobs | Codex | pending | ready | mobs.inc, inference and retraining | 20/3 |
-| Wick | Codex | pending | ready | wick.inc including stair, deck, Lullaby and Catch | 12/2 |
-| Story | Opus | pending | ready | story.inc, outcrops, ritual, trials, ending | 7/1 |
-| Travel | Codex | pending | ready | travel.inc, Hook, Breath, charms, soup | 3/0.5 |
-| Saves | Sonnet | pending | ready | records.inc and persistence backends | 2/2.5 incl players |
+| Inventory | Codex | t3/inventory-click-modes | implementing | storage.inc, inventory.c, server menus | 8/1 |
+| Recipes | Sonnet | t3/recipes-smelting-stream | implementing | recipes.inc and smelting.inc | 14/2 incl stations |
+| Combat | Opus | t3/combat-stream | implementing | combat.inc, entities and melee | 16/6 |
+| Ordinary mobs | Codex | t3/ordinary-mob-engine | implementing | mobs.inc, inference and retraining | 20/3 |
+| Wick | Codex | t3/wick-boss-stream | implementing | wick.inc including stair, deck, Lullaby and Catch | 12/2 |
+| Story | Opus | t3/story-progression | implementing | story.inc, outcrops, ritual, trials, ending | 7/1 |
+| Travel | Codex | t3/implement-travel-stream | implementing | travel.inc, Hook, Breath, charms, soup | 3/0.5 |
+| Saves | Sonnet | t3/implement-saves-stream | implementing | records.inc and persistence backends | 2/2.5 incl players |
 
 ## Worker instructions
 
