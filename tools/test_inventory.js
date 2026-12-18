@@ -44,7 +44,9 @@ async function click (slot, mouseButton = 0, mode = 0) {
     changedSlots: [{ location: 20, item: null }], cursorItem: null
   })
   await reply
-  assert.equal(menu.stateId, (state + 1) & 32767)
+  // A furnace that starts smelting may push its own window update first (seen on the Pico).
+  const advanced = (menu.stateId - state) & 32767
+  assert.ok(advanced === 1 || advanced === 2, `state id advanced by ${advanced}`)
   assert.equal(menu.items[20].itemId, id('gray_stained_glass_pane'))
 }
 async function drag (type, a, b) {
