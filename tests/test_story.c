@@ -127,6 +127,10 @@ static int top_at(int x, int z) {
 }
 
 // ---------------- outcrops ----------------
+static int crop_y(int x, int z, int biome) {
+    int y = world_surface_y(x, z);
+    return world_get_block(x, y, z) == OUTCROP_BLOCK(biome) ? y : -2;
+}
 static void check_outcrops(void) {
     bool seen[MC_BIOME_COUNT] = {0};
     for (int i = 1; i < g_world.island_count; ++i) {
@@ -135,10 +139,10 @@ static void check_outcrops(void) {
         seen[a->biome] = true;
         int d = a->crop_x * a->crop_x + a->crop_z * a->crop_z;
         CHECK(d >= 25 && d <= 15 * 15);
-        int x = a->x + a->crop_x, z = a->z + a->crop_z, y = top_at(x, z);
+        int x = a->x + a->crop_x, z = a->z + a->crop_z, y = crop_y(x, z, a->biome);
         for (int n = 0; n < 3; ++n) {
             int cx = x + (n == 1), cz = z + (n == 2);
-            CHECK(top_at(cx, cz) == y);  // level, nothing standing on it
+            CHECK(crop_y(cx, cz, a->biome) == y);  // level, with headroom
             CHECK(world_get_block(cx, y, cz) == OUTCROP_BLOCK(a->biome));
             CHECK(world_get_block(cx, y + 1, cz) == B_AIR && world_get_block(cx, y + 2, cz) == B_AIR);
         }
@@ -176,7 +180,8 @@ static void seeps_and_log(void) {
     CHECK(world_get_block(h->x, y, h->z + 2) == B_RAW_COPPER_BLOCK);
     CHECK(world_get_block(h->x + 1, y, h->z + 2) == B_COAL_BLOCK);
     CHECK(story_protected(h->x, y, h->z + 2) && !set_block(0, h->x, y, h->z + 2, B_AIR));
-    CHECK(count(0, I_LOG) == 1);                 // given on join
+    CHECK(count(0, I_LOG) == 1 && s_conn[0].inv.s[INV_HOTBAR + 8].item == I_LOG); // late slot
+    CHECK(!s_conn[0].inv.s[INV_HOTBAR].count);
     CHECK(events[1] && events[7]);               // the haze: rain, no stars
     clear_inventory(0);
     place(0, h->x + 0.5, y + 1, h->z + 0.5);
@@ -192,6 +197,16 @@ static void seeps_and_log(void) {
     for (int b = 0; b < MC_BIOME_COUNT; ++b) CHECK(story_drop(ISLAND_SIGNATURE[b], 1) == ST_SIG_ITEM[b]);
     CHECK(story_drop(ISLAND_SIGNATURE[BIOME_WORLD_TREE], 0) == 206 && story_drop(B_BLUE_ICE, 0) == 650);
     CHECK(story_drop(B_LODESTONE, 0) == 0);       // tool tiers still apply
+    CHECK(story_drop(B_CAVE_VINES, 0) == 1301);   // glow berries from every Lush tip
+    for (int b = 0; b < MC_BIOME_COUNT; ++b) {    // every signature item has a use
+        clear_inventory(0);
+        s_conn[0].life.health = 10;
+        forget();
+        use_on(0, ST_SIG_ITEM[b], 0, -1, 0);
+        CHECK(ST_SIG_HEAL[b] ? s_conn[0].life.health == 10 + ST_SIG_HEAL[b] && !count(0, ST_SIG_ITEM[b])
+                             : heard("maybe.") && count(0, ST_SIG_ITEM[b]) == 1);
+    }
+    s_conn[0].life.health = 20;
     CHECK(story_drop(B_AMETHYST, 7) == 866 && story_drop(B_STONE, 35) == 35);
     clear_inventory(0);
     s_conn[0].inv.s[INV_HOTBAR].item = 193;       // sponge: heals 6

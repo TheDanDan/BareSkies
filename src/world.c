@@ -1074,7 +1074,7 @@ static void place_outcrops(void) {
         island_t *a = &g_world.islands[i];
         if (!(OUTCROP_BIOMES >> a->biome & 1)) continue;
         uint32_t h = mix32(g_world.seed + (uint32_t)i);
-        for (int k = 0; k < 144; ++k) {
+        for (int k = 0; k < 288; ++k) {     // a second pass allows any height and the rim
             int d = 6 + (int)((k + (h >> 8)) % 9), t = (int)(k + h) & 15;
             a->crop_x = (int8_t)(dir[t][0] * d / 16);
             a->crop_z = (int8_t)(dir[t][1] * d / 16);
@@ -1087,8 +1087,8 @@ static void place_outcrops(void) {
                 if (!ok) break;
                 finish_column(i, cx, cz, &c);
                 if (top < 0) top = c.top;
-                ok = c.top == top && !c.water && c.edge < 200 && (c.patch & 0x80) &&
-                     c.top >= a->top && c.top <= a->top + 10 &&
+                ok = c.top == top && !c.water && c.edge < (k < 144 ? 200 : 240) && (c.patch & 0x80) &&
+                     (k >= 144 || (c.top >= a->top && c.top <= a->top + 10)) &&
                      generated_block(cx, top + 1, cz) == B_AIR && generated_block(cx, top + 2, cz) == B_AIR;
             }
             if (ok) break;
@@ -1096,6 +1096,15 @@ static void place_outcrops(void) {
         }
     }
 }
+
+#ifdef PLATFORM_PC
+int world_surface_y(int32_t x, int32_t z) {
+    candidates_t near;
+    column_t c;
+    candidates(&near, x, z, 1, NULL);
+    return near.count && column_at(&near, x, z, &c) ? c.top : -1;
+}
+#endif
 
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z) {
     for (int i=LAYER_COUNT-1; i>=0; --i) {

@@ -68,6 +68,7 @@ extern world_t g_world;
 void world_init(uint32_t seed);
 #ifdef PLATFORM_PC
 void world_init_fallback(uint32_t seed); // exercise the recovery layout in host tests
+int world_surface_y(int32_t x, int32_t z);  // generated column top, -1 over sky
 #endif
 
 // ---- player edits (stored in edits.c) ----

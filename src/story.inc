@@ -599,9 +599,10 @@ static void st_trial_tick(void) {
     }
     st_t.empty = 0;
     ++st_t.clock;
-    if (++st_t.cycle >= period[kind]) { st_t.cycle = 0; ++st_t.n; st_t.flag = st_t.hitmask = 0; }
+    if (++st_t.cycle >= period[kind]) { st_t.cycle = 0; ++st_t.n; }
     if (!t) {
         uint32_t h = st_random();
+        st_t.flag = st_t.hitmask = 0;
         if (!kind) {          // a line through someone, both axes late on
             g[2] = (int8_t)(h & 1);
             g[0] = (int8_t)(g[2] ? pv : pu);
@@ -761,7 +762,11 @@ static void story_join(int c) {
     st_setup();
     st_sneak[c] = 0;
     st_isl[c] = -1;
-    if (!st_count(&s_conn[c].inv, I_LOG)) { st_give(c, I_LOG, 1); send_inventory(c); }
+    stack_t *last = &s_conn[c].inv.s[INV_HOTBAR + 8]; // the Log lives late, leaving slot 36 free
+    if (!st_count(&s_conn[c].inv, I_LOG)) {
+        if (!last->count) *last = (stack_t){I_LOG, 1}; else st_give(c, I_LOG, 1);
+        send_inventory(c);
+    }
     if (!st->ended) { st_event(c, 1, 0); st_event(c, 7, 1); } // the haze: rain, no stars
 }
 
