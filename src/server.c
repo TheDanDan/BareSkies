@@ -1,6 +1,7 @@
 // BareSkies protocol core: connection state machine, play logic, multiplayer sync.
 // Transport-agnostic: see net.h. Rule: net_send() never calls back into the server,
 // so the shared packet buffer can't be clobbered mid-send.
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -13,7 +14,8 @@
 #include "gen_data.h"
 #include "persist.h"
 #include "edits.h"
-#include "survival.h"
+#include "game.h"
+#include "game_api.h"
 
 // ---------------- packet ids (1.21.8) ----------------
 // clientbound
@@ -53,6 +55,7 @@
 #define S_SPAWN_POSITION      0x5A
 #define S_SET_HEALTH          0x61
 #define S_SET_HELD            0x62
+#define S_PLAYER_INVENTORY    0x65
 #define S_SET_TIME            0x6A
 #define S_SYSTEM_CHAT         0x72
 #define S_UPDATE_ATTRIBUTES   0x7C
@@ -87,7 +90,6 @@ typedef struct {
     bool     closing;
     uint8_t  state;
     int      rlen;
-    uint8_t  rbuf[RECV_BUF_SIZE];
 
     char     name[17];
     uint8_t  uuid[16];
@@ -110,17 +112,41 @@ typedef struct {
     int32_t  tp_id;
     bool     awaiting_tp;
 
+    bool sneaking, light;
+    uint8_t food;
+    uint8_t record;              // 1 + index into g_game.players, 0 none
+    uint8_t eat, eat_slot;       // ticks left to finish eating, inventory index
+    uint16_t hunger;             // moving ticks toward the next food point
+    uint32_t swung_at, active_at, damaged_at;
     inventory_t inv;
+    station_t table; // the physical crafting table, while its menu is open
     struct {
         int32_t x, y, z;
         uint32_t start;
         uint16_t state, tool;   // state 0 means idle
     } dig;
+    uint8_t  rbuf[RECV_BUF_SIZE]; // last: fields past a big array cost code to reach
 } conn_t;
 
 static conn_t   s_conn[MAX_CONNS];
 static int32_t  s_next_eid = 1;
 static uint32_t s_tick;
+#ifdef BARESKIES_TEST_COMMANDS
+// Measure the complete tick, including chunk streaming and USB flushes.
+// Track combat independently so a chunk stall cannot be blamed on AI.
+static struct {
+    uint32_t ticks, worst, combat, mobs, wick, sync, full_ticks, full_worst;
+    uint32_t peak_bytes, bytes[MAX_CONNS];
+    int peak_mobs;
+    bool measuring;
+} perf;
+
+static uint32_t measure_step(uint32_t start, uint32_t *peak) {
+    uint32_t now = net_micros();
+    if (now - start > *peak) *peak = now - start;
+    return now;
+}
+#endif
 static int64_t  s_world_age;
 static int64_t  s_time_offset = 1000;   // time of day = age + offset
 
@@ -154,7 +180,11 @@ static bool pk_frame(bool comp, const uint8_t **out, int *len) {
 static void pk_send(int c) {
     const uint8_t *p; int n;
     if (!s_conn[c].used || s_conn[c].closing) return;
-    if (pk_frame(s_conn[c].compress, &p, &n) && !net_send(c, p, n)) s_conn[c].closing = true;
+    if (!pk_frame(s_conn[c].compress, &p, &n)) return;
+#ifdef BARESKIES_TEST_COMMANDS
+    if (perf.measuring) perf.bytes[c] += n;
+#endif
+    if (!net_send(c, p, n)) s_conn[c].closing = true;
 }
 
 // Send to every in-world player except `except` (-1 for all). In-world players always
@@ -165,6 +195,9 @@ static void pk_broadcast(int except) {
     for (int i = 0; i < MAX_CONNS; i++) {
         conn_t *o = &s_conn[i];
         if (i == except || !o->used || o->closing || !o->in_world) continue;
+#ifdef BARESKIES_TEST_COMMANDS
+        if (perf.measuring) perf.bytes[i] += n;
+#endif
         if (!net_send(i, p, n)) o->closing = true;
     }
 }
@@ -309,6 +342,7 @@ static void send_spawn_entity(int to, const conn_t *o) {
 
 static void teleport(int c, double x, double y, double z, float yaw, float pitch) {
     conn_t *p = &s_conn[c];
+    travel_leave(c); // invalidate sky return and scripted arrivals across teleports
     p->dig.state = 0;
     p->life.peak = y;
     p->life.grounded = true;
@@ -341,11 +375,18 @@ static void send_inventory(int c) {
     wb_varint(w, inv->window);
     inv->state = (inv->state + 1) & 0x7fff;
     wb_varint(w, inv->state);
-    wb_varint(w, SLOT_COUNT);
+    int slots = inventory_slots(inv->window);
+    wb_varint(w, slots);
     // Every resync carries the cursor too, so the client never shows phantom items.
-    for (int i = 0; i < SLOT_COUNT; ++i) write_stack(w, inventory_view(inv, i));
+    for (int i = 0; i < slots; ++i) write_stack(w, inventory_view(inv, i));
     write_stack(w, inv->s[INV_CURSOR]);
     pk_send(c);
+    if (inv->window) { // F also changes a slot outside this menu.
+        w = pk(S_PLAYER_INVENTORY);
+        wb_varint(w, 40);
+        write_stack(w, inv->s[INV_OFFHAND]);
+        pk_send(c);
+    }
 }
 
 static stack_t read_prediction(rbuf_t *r) {
@@ -367,49 +408,76 @@ static bool equal_stack(stack_t a, stack_t b) {
     return a.item == b.item && a.count == b.count;
 }
 
+static bool storage_valid(int c, int slot);
+static void storage_changed(int c, int old_input);
+
 static void container_click(int c, rbuf_t *r) {
     inventory_t *inv = &s_conn[c].inv;
     bool creative = s_conn[c].gamemode;
     int window = rb_varint(r), state = rb_varint(r);
     int slot = (int16_t)rb_u16(r), button = (int8_t)rb_u8(r), mode = rb_varint(r);
     int n = rb_varint(r);
-    if (window != inv->window || n < 0 || n > SLOT_COUNT) { send_inventory(c); return; }
+    int slots = inventory_slots(inv->window);
+    bool shared = inv->window >= WIN_CHEST;
+    if (inv->window && !storage_valid(c, slot)) return;
+    if (window != inv->window || n < 0 || n > slots || state < 0 || state > 32767 ||
+        (shared && state != inv->state)) {
+        // A peer may have replaced the stack under a queued Q or swap.
+        inv->drag = inv->drag_set = 0;
+        send_inventory(c);
+        return;
+    }
     // Omitted slots are predicted unchanged. Predictions never become inventory.
     static stack_t predicted[SLOT_COUNT];
-    for (int i = 0; i < SLOT_COUNT; ++i) predicted[i] = inventory_view(inv, i);
+    for (int i = 0; i < slots; ++i) predicted[i] = inventory_view(inv, i);
+    stack_t before[9];
+    int external = shared ? slots - 36 : 0;
+    for (int i = 0; i < external; ++i) before[i] = predicted[i];
     for (int i = 0; i < n && !r->err; ++i) {
         int index = rb_u16(r);
-        if (index >= SLOT_COUNT) { send_inventory(c); return; }
+        if (index >= slots) { r->err = true; break; }
         predicted[index] = read_prediction(r);
     }
     stack_t cursor = read_prediction(r);
-    // Like vanilla, process queued clicks with an old state id and then resync.
-    bool sync = r->err || r->pos != r->len || !inventory_click(inv, slot, button, mode, creative) ||
-                state != inv->state || !equal_stack(inv->s[INV_CURSOR], cursor);
-    for (int i = 0; i < SLOT_COUNT && !sync; ++i)
+    // Private menus can process queued clicks on the latest state, then resync.
+    if (r->err || r->pos != r->len || !inventory_click(inv, slot, button, mode, creative)) {
+        inv->drag = inv->drag_set = 0;
+        send_inventory(c);
+        return;
+    }
+    bool sync = state != inv->state || !equal_stack(inv->s[INV_CURSOR], cursor);
+    for (int i = 0; i < slots && !sync; ++i)
         sync = !equal_stack(inventory_view(inv, i), predicted[i]);
     if (sync) send_inventory(c);
+    for (int i = 0; i < external; ++i)
+        if (!equal_stack(before[i], inventory_view(inv, i))) {
+            storage_changed(c, before[0].item);
+            break;
+        }
 }
 
-static void show_table(int c) {
+static void show_menu(int c) {
     inventory_t *inv = &s_conn[c].inv;
     wbuf_t *w = pk(S_OPEN_SCREEN);
     wb_varint(w, inv->window);
-    wb_varint(w, MENU_CRAFTING);
-    wb_text(w, "Crafting");
+    bool table = inv->window == WIN_TABLE, chest = inv->window == WIN_CHEST;
+    wb_varint(w, table ? MENU_CRAFTING : chest ? 0 : 14); // generic_9x1 / furnace
+    wb_text(w, table ? "Crafting" : chest ? "Chest" : "Furnace");
     pk_send(c);
     send_inventory(c);
+    if (inv->window == WIN_FURNACE) furnace_sync(c);
 }
 
 static void reopen_table(int c) {
-    show_table(c);
+    show_menu(c);
     system_chat(c, "Make room in your inventory to close the crafting table.");
 }
 
 // Items left in the 2x2 grid appear in the table's grid.
 static void open_table(int c) {
+    if (s_conn[c].inv.window) return;
     inventory_open_table(&s_conn[c].inv);
-    show_table(c);
+    show_menu(c);
 }
 
 // ---------------- player state ----------------
@@ -431,7 +499,7 @@ static void send_attributes(int c) {
     wb_varint(w, 3);
     for (int i = 0; i < 3; ++i) {
         wb_varint(w, attrs[i].id);
-        wb_f64(w, attrs[i].v);
+        wb_f64(w, attrs[i].id == 14 && s_conn[c].light ? 0.012 : attrs[i].v);
         wb_varint(w, 0);                // no modifiers
     }
     pk_send(c);
@@ -440,7 +508,7 @@ static void send_attributes(int c) {
 static void send_health(int c) {
     wbuf_t *w = pk(S_SET_HEALTH);
     wb_f32(w, s_conn[c].life.health);
-    wb_varint(w, 20);
+    wb_varint(w, s_conn[c].food);
     wb_f32(w, 5.0f);
     pk_send(c);
 }
@@ -472,6 +540,8 @@ static void join_world(int c) {
     life_spawn(&p->life, g_world.spawn_y);
     p->x = g_world.spawn_x + 0.5; p->y = g_world.spawn_y; p->z = g_world.spawn_z + 0.5;
     p->yaw = 0; p->pitch = 0;
+    p->food = 20;
+    records_join(c);
     p->bx = p->x; p->by = p->y; p->bz = p->z;
 
     wbuf_t *w = pk(S_LOGIN);
@@ -497,6 +567,8 @@ static void join_world(int c) {
     send_attributes(c);
     send_health(c);
     send_inventory(c);
+    wb_varint(pk(S_SET_HELD), p->inv.held);
+    pk_send(c);
 
     w = pk(S_SPAWN_POSITION);
     wb_position(w, g_world.spawn_x, g_world.spawn_y, g_world.spawn_z);
@@ -521,7 +593,10 @@ static void join_world(int c) {
     stream_chunks(c, 9);
     if (p->closing) return;
 
+    life_t saved = p->life;          // a fall in progress survives a rejoin
     teleport(c, p->x, p->y, p->z, p->yaw, p->pitch);
+    p->life.peak = saved.peak;
+    p->life.grounded = saved.grounded;
 
     // Tab list: everyone (including self) to the new player; the new player to everyone else.
     int n = 0;
@@ -543,12 +618,13 @@ static void join_world(int c) {
         if (i != c && s_conn[i].used && s_conn[i].in_world && s_conn[i].life.health)
             send_spawn_entity(c, &s_conn[i]);
     p->in_world = true;
+    story_join(c);
     send_spawn_entity(-1, p);
 
     static char msg[96];
     snprintf(msg, sizeof(msg), "\u00a7e%s joined the sky (%d online)", p->name, players_online());
     system_chat(-1, msg);
-    system_chat(c, "\u00a7bWelcome to BareSkies! \u00a77Commands: /spawn /islands /seed");
+    system_chat(c, "\u00a7bWelcome to BareSkies! \u00a77Commands: /islands /seed /perf");
     LOG("[join] %s eid=%d slot=%d\n", p->name, (int)p->eid, c);
 }
 
@@ -561,6 +637,10 @@ static void remove_entity(int c) {
 static void leave_world(int c) {
     conn_t *p = &s_conn[c];
     if (!p->in_world) return;
+    wick_leave(c);
+    travel_leave(c);
+    combat_leave(c);
+    records_leave(c);
     p->in_world = false;
     if (p->life.health) remove_entity(c);
     wbuf_t *w = pk(S_PLAYER_INFO_REMOVE);
@@ -608,6 +688,10 @@ static void restore_block(int c, int x, int y, int z) {
 }
 
 static bool set_block(int c, int32_t x, int32_t y, int32_t z, uint16_t state) {
+    if (wick_protected(x,y,z) || story_protected(x,y,z) || storage_blocked(x,y,z)) {
+        restore_block(c,x,y,z);
+        return false;
+    }
     if (persist_read_only()) {
         system_chat(c, "World is read-only after repeated save failures.");
         restore_block(c, x, y, z);
@@ -634,6 +718,7 @@ static void mine(int c, int action, int x, int y, int z) {
     p->dig.state = 0;
     if (action == 1) return;
     if (!in_reach(p, x, y, z)) { restore_block(c, x, y, z); return; }
+    if (!action && !p->gamemode) story_strike(c,x,y,z);
     if (p->gamemode) {
         set_block(c, x, y, z, B_AIR);
         return;
@@ -661,11 +746,16 @@ static void mine(int c, int action, int x, int y, int z) {
     random ^= random << 13;
     random ^= random >> 17;
     random ^= random << 5;
-    uint16_t drop = mining_drop(state, tool, random);
+    uint16_t drop = story_drop(state, mining_drop(state, tool, random));
     if (drop) {
         inventory_add(&p->inv, (stack_t){drop, 1});
         send_inventory(c);
     }
+}
+
+static bool game_use(int c, int hand, int x, int y, int z) {
+    int item = inventory_hand(&s_conn[c].inv, hand)->item;
+    return wick_use(c,item,x,y,z) || story_use(c,item,x,y,z) || travel_use(c,hand,item,x,y,z);
 }
 
 static void use_block(int c, int hand, int face, int x, int y, int z) {
@@ -676,8 +766,14 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
         send_inventory(c);
         return;
     }
+    if (p->inv.window) { send_inventory(c); return; }
     uint16_t target = world_get_block(x, y, z);
-    if (target == B_CRAFTING_TABLE) { open_table(c); return; }
+    if (storage_open(c,x,y,z,target) || game_use(c,hand,x,y,z)) return;
+    if (target == B_CRAFTING_TABLE) {
+        p->table = (station_t){x, z, y, 1};
+        open_table(c);
+        return;
+    }
     if (!replaceable(target)) {
         x += off[face][0]; y += off[face][1]; z += off[face][2];
     }
@@ -697,8 +793,19 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
 
 // ---------------- commands ----------------
 static void handle_command(int c, const char *cmd) {
-    conn_t *p = &s_conn[c];
     static char buf[160];
+#ifdef BARESKIES_TEST_COMMANDS
+    conn_t *p = &s_conn[c];
+    if (!strcmp(cmd, "perf reset")) {
+        memset(&perf, 0, sizeof perf);
+        system_chat(c, "Tick counters cleared");
+        return;
+    }
+    if (!strcmp(cmd, "perf mobs")) {
+        for (int i = 0; i < 8; ++i) mob_wave(ENT_DECKHAND + i % 4, 0, c);
+        system_chat(c, "Requested eight hostiles");
+        return;
+    }
     if (!strcmp(cmd, "gamemode survival") || !strcmp(cmd, "gamemode creative")) {
         p->gamemode = !strcmp(cmd, "gamemode creative");
         p->life.peak = p->y;
@@ -717,13 +824,15 @@ static void handle_command(int c, const char *cmd) {
         send_inventory(c);
     } else if (!strcmp(cmd, "spawn")) {
         teleport(c, g_world.spawn_x + 0.5, g_world.spawn_y, g_world.spawn_z + 0.5, p->yaw, p->pitch);
-    } else if (!strcmp(cmd, "seed")) {
+    } else
+#endif
+    if (!strcmp(cmd, "seed")) {
         snprintf(buf, sizeof(buf), "\u00a77Seed: \u00a7f%lu", (unsigned long)g_world.seed);
         system_chat(c, buf);
     } else if (!strcmp(cmd, "islands")) {
         static const char *bn[] = {
-            "meadow", "forest", "desert", "snowy", "cherry", "birch forest",
-            "dark forest", "savanna", "badlands", "jungle", "mushroom fields", "lush", "ice spikes"
+            "sky meadow", "forest", "cloud sea", "ember isle", "cherry grove", "sunlit highlands",
+            "world tree", "sky ruins", "badlands", "crystal grove", "mushroom fields", "lush caves", "ice spikes"
         };
         static const char *shapes[] = { "ridge", "mesa", "plateau", "spires", "crescent" };
         _Static_assert(sizeof shapes / sizeof *shapes == SHAPE_COUNT, "missing island shape");
@@ -738,6 +847,7 @@ static void handle_command(int c, const char *cmd) {
                          is->x + is->peak_x + GROTTO_SHAFT_X, is->z + is->peak_z);
             system_chat(c, buf);
         }
+#ifdef BARESKIES_TEST_COMMANDS
     } else if (!strncmp(cmd, "island ", 7)) {
         // Tiny parser instead of sscanf: sscanf drags ~45 KB of libc into the firmware.
         int i = 0, digits = 0;
@@ -767,12 +877,16 @@ static void handle_command(int c, const char *cmd) {
         LOG("[world] %s generated a new world (seed %lu)\n", p->name, (unsigned long)seed);
         edits_clear();
         world_init(seed);
+        // Nothing carries over: unlink everyone so no record is written back.
+        for (int i = 0; i < MAX_CONNS; i++) s_conn[i].record = 0;
+        memset(&g_game, 0, sizeof g_game);
         persist_save();
         for (int i = 0; i < MAX_CONNS; i++)
             if (s_conn[i].used && s_conn[i].state == ST_PLAY) kick(i, "A new sky was created. Rejoin to explore it!");
         return;
     } else if (!strcmp(cmd, "newworld")) {
         system_chat(c, "\u00a7cThis deletes the world and every build. Type /newworld confirm to do it.");
+#endif
     } else if (!strcmp(cmd, "perf")) {
         chunk_stats_t *s = &g_chunk_stats;
         uint32_t n = s->chunks ? s->chunks : 1;
@@ -781,8 +895,18 @@ static void handle_command(int c, const char *cmd) {
                  (unsigned long)(s->bytes / n), edits_count(), EDIT_MAX_RECORDS);
         system_chat(c, buf);
         LOG("[perf] %s\n", buf + 3);
+#ifdef BARESKIES_TEST_COMMANDS
+        snprintf(buf, sizeof buf, "ticks %lu worst %lu us, hostiles %d, full %lu ticks worst %lu us",
+                 (unsigned long)perf.ticks, (unsigned long)perf.worst, perf.peak_mobs,
+                 (unsigned long)perf.full_ticks, (unsigned long)perf.full_worst);
+        system_chat(c, buf);
+        snprintf(buf, sizeof buf, "peaks us combat %lu mobs %lu Wick %lu sync %lu, entity traffic %lu B/s",
+                 (unsigned long)perf.combat, (unsigned long)perf.mobs, (unsigned long)perf.wick,
+                 (unsigned long)perf.sync, (unsigned long)perf.peak_bytes);
+        system_chat(c, buf);
+#endif
     } else {
-        system_chat(c, "\u00a77Commands: /spawn /islands /island <n> /seed /perf /gamemode survival|creative /newworld");
+        system_chat(c, "\u00a77Commands: /islands /seed /perf");
     }
 }
 
@@ -803,27 +927,33 @@ typedef enum {
 } damage_source_t;
 
 static void respawn(int c);
+// Set by combat around hurt(): attacker entity id, tilt yaw and killer name.
+static int32_t s_hurt_by;
+static float s_hurt_yaw;
+static const char *s_hurt_killer;
 
 // Returns true if the player died. Death respawns at once at spawn, keeping
 // the inventory (no death screen).
 static bool hurt(int c, int amount, damage_source_t source) {
     conn_t *p = &s_conn[c];
     if (!p->life.health || amount <= 0 || p->gamemode) return false;
+    p->damaged_at = s_tick;
     p->life.health -= amount < p->life.health ? amount : p->life.health;
     wbuf_t *w = pk(S_DAMAGE_EVENT);
     wb_varint(w, p->eid);
     wb_varint(w, source);
-    wb_varint(w, 0);
-    wb_varint(w, 0);
+    wb_varint(w, s_hurt_by ? s_hurt_by + 1 : 0);
+    wb_varint(w, s_hurt_by ? s_hurt_by + 1 : 0);
     wb_bool(w, false);
     pk_broadcast(-1);
     w = pk(S_HURT_ANIMATION);
     wb_varint(w, p->eid);
-    wb_f32(w, 0);
+    wb_f32(w, s_hurt_yaw);
     pk_broadcast(-1);
     send_health(c);
     if (p->life.health) return false;
 
+    wick_leave(c);
     int window = p->inv.window;
     // If the grid cannot be returned, retain it and reopen after respawn.
     if (inventory_close(&p->inv) && window) {
@@ -832,9 +962,10 @@ static bool hurt(int c, int amount, damage_source_t source) {
     }
     p->dig.state = 0;
     static char message[80];
-    snprintf(message, sizeof message, "%s %s", p->name,
-             source == HURT_VOID ? "fell out of the world" :
-             source == HURT_FALL ? "fell from a high place" : "died");
+    if (s_hurt_killer) snprintf(message, sizeof message, "%s was slain by %s", p->name, s_hurt_killer);
+    else snprintf(message, sizeof message, "%s %s", p->name,
+                  source == HURT_VOID ? "fell out of the world" :
+                  source == HURT_FALL ? "fell from a high place" : "died");
     w = pk(S_COMBAT_DEATH);
     wb_varint(w, p->eid);
     wb_text(w, message);
@@ -848,6 +979,8 @@ static bool hurt(int c, int amount, damage_source_t source) {
 static void respawn(int c) {
     conn_t *p = &s_conn[c];
     life_spawn(&p->life, g_world.spawn_y);
+    p->food = 20;
+    p->eat = 0;
     wbuf_t *w = pk(S_RESPAWN);
     write_spawn_info(w, p);
     wb_u8(w, 0);
@@ -876,7 +1009,7 @@ static bool cushions_fall(uint16_t state) {
 // Highest non-air block of a column, or -1 over empty sky.
 static int column_ground(int32_t x, int32_t z) {
     for (int y = WORLD_MIN_Y + WORLD_HEIGHT - 1; y >= WORLD_MIN_Y; --y)
-        if (world_get_block(x, y, z) != B_AIR) return y;
+        if (!wick_protected(x,y,z) && world_get_block(x, y, z) != B_AIR) return y;
     return -1;
 }
 
@@ -884,6 +1017,7 @@ static int column_ground(int32_t x, int32_t z) {
 // then the player drops back from the sky above the same column, or above the
 // nearest island, without fall damage.
 static void void_fall(int c) {
+    if (wick_void(c)) return;
     conn_t *p = &s_conn[c];
     if (!p->gamemode && hurt(c, life_void(&p->life, net_millis()), HURT_VOID)) return;
     int32_t x = (int32_t)floor(p->x), z = (int32_t)floor(p->z);
@@ -918,6 +1052,7 @@ static void on_move(int c, bool has_pos, bool has_rot, rbuf_t *r) {
     bool grounded = rb_u8(r) & 1;
     if (r->err || !(fabs(x) <= 30000000 && fabs(z) <= 30000000 && fabs(y) <= 20000000 &&
                     fabsf(yaw) <= 10000000 && fabsf(pitch) <= 10000000)) return;
+    if (x != p->x || z != p->z || y != p->y) p->active_at = s_tick;
     p->x = x; p->y = y; p->z = z; p->yaw = yaw; p->pitch = pitch;
     if (!p->gamemode && y < p->life.peak && y >= WORLD_MIN_Y - 1 && y < WORLD_MIN_Y + WORLD_HEIGHT) {
         int bx = (int)floor(x), by = (int)floor(y), bz = (int)floor(z);
@@ -966,7 +1101,8 @@ static void handle_play(int c, int id, rbuf_t *r) {
     }
     case C_CONTAINER_CLICK: container_click(c, r); break;
     case C_CONTAINER_CLOSE:
-        if (rb_varint(r) == p->inv.window && !r->err && !inventory_close(&p->inv)) {
+        if (rb_varint(r) == p->inv.window && !r->err && r->pos == r->len && !inventory_close(&p->inv)) {
+            p->inv.drag = p->inv.drag_set = 0;
             reopen_table(c);
             break;
         }
@@ -983,8 +1119,10 @@ static void handle_play(int c, int id, rbuf_t *r) {
             ack_block(c, seq);
         } else if (status == 3 || status == 4) {
             stack_t *s = inventory_hand(&p->inv, false);
-            stack_take(s, status == 3 ? s->count : 1);
+            if (s->item != I_LOG) stack_take(s, status == 3 ? s->count : 1);
             send_inventory(c);
+        } else if (status == 5) {
+            p->eat = 0;                     // released the food early
         } else if (status == 6) {          // swap the held item with the offhand (F)
             stack_t *s = inventory_hand(&p->inv, false), *o = inventory_hand(&p->inv, true), held = *s;
             *s = *o;
@@ -1018,15 +1156,37 @@ static void handle_play(int c, int id, rbuf_t *r) {
         int32_t count = rb_varint(r);
         int32_t item = count > 0 ? rb_varint(r) : 0;
         int index = inventory_index(0, slot); // always player-menu numbering
-        if (!p->gamemode || r->err || index < INV_HOTBAR || index > INV_OFFHAND ||
-            count < 0 || count > stack_limit(item)) {
+        bool armor = index >= INV_ARMOR;
+        if (count > 0 && (rb_varint(r) || rb_varint(r))) r->err = true;
+        if (!p->gamemode || r->err || r->pos != r->len || index < INV_HOTBAR ||
+            count < 0 || count > stack_limit(item) || (count && armor &&
+            (count != 1 || ITEM_INFO[item].armor_slot != slot)) ||
+            item == I_LOG || p->inv.s[index].item == I_LOG) {
             send_inventory(c);
         } else {
             p->inv.s[index] = count ? (stack_t){item, count} : (stack_t){0};
         }
         break;
     }
+    case 0x19: combat_interact(c, r); break;
+    case 0x2a: {
+        int flags = rb_u8(r);
+        if (!r->err && r->pos == r->len) p->sneaking = (flags & 32) != 0;
+        break;
+    }
+    case 0x40: {
+        int hand = rb_varint(r), seq = rb_varint(r);
+        float yaw = rb_f32(r), pitch = rb_f32(r);
+        if (!r->err && r->pos == r->len && (unsigned)hand < 2 &&
+            fabsf(yaw) <= 10000000 && fabsf(pitch) <= 90 && !p->awaiting_tp) {
+            p->yaw = yaw; p->pitch = pitch;
+            if (!game_use(c,hand,0,-1,0)) records_use(c,hand);
+            ack_block(c,seq);
+        }
+        break;
+    }
     case C_SWING: {
+        p->swung_at = p->active_at = s_tick;
         wbuf_t *w = pk(S_ANIMATE);
         wb_varint(w, p->eid);
         wb_u8(w, rb_varint(r) == 1 ? 3 : 0);
@@ -1056,7 +1216,7 @@ static bool can_join(int c) {
         if (!strcmp(s_conn[i].name, s_conn[c].name)) return false;
         ++others;
     }
-    return others < MAX_PLAYERS;
+    return others < MAX_PLAYERS && records_admit(s_conn[c].name);
 }
 
 static void handle_packet(int c, int id, rbuf_t *r) {
@@ -1095,6 +1255,7 @@ static void handle_packet(int c, int id, rbuf_t *r) {
             rb_bytes(r, p->uuid, 16);
             if (r->err || !valid_name(name, n)) { kick(c, "Invalid player name"); break; }
             memcpy(p->name, name, n + 1);
+            if (!records_admit(p->name)) { kick(c, "This sky's crew list is full"); break; }
             if (!can_join(c)) { kick(c, "Server full or name in use"); break; }
             wb_varint(pk(S_LOGIN_COMPRESSION), COMPRESS_THRESHOLD);
             pk_send(c);
@@ -1235,7 +1396,23 @@ static void sync_movement(int c) {
     p->byaw = p->yaw; p->bpitch = p->pitch;
 }
 
+static void game_refresh(void) {
+    for (int c=0; c<MAX_CONNS; ++c)
+        if (s_conn[c].in_world) memset(s_conn[c].sent, 0, sizeof s_conn[c].sent);
+}
+
+#include "combat.inc"
+#include "mobs.inc"
+#include "wick.inc"
+#include "story.inc"
+#include "travel.inc"
+#include "storage.inc"
+#include "smelting.inc"
+#include "records.inc"
+
 void server_init(void) {
+    memset(world_layers, 0, sizeof world_layers);
+    memset(&g_game, 0, sizeof g_game);
     memset(s_conn, 0, sizeof(s_conn));
     build_spiral();
     // Reuse the saved world if there is one; otherwise roll a random seed and save it at once,
@@ -1246,17 +1423,74 @@ void server_init(void) {
     if (!loaded) seed = net_random32() | 1u;
     world_init(seed);
     if (loaded) memcpy(g_world.phase, phase, sizeof phase);
-    else persist_save();
+    combat_init();
+    mobs_init();
+    story_init();
+    wick_init();
+    records_init();
+    if (!loaded) persist_save();
     LOG("[BareSkies] world seed %lu: %d islands, spawn %ld %ld %ld\n",
         (unsigned long)g_world.seed, g_world.island_count,
         (long)g_world.spawn_x, (long)g_world.spawn_y, (long)g_world.spawn_z);
 }
 
+static uint32_t s_idle_tick;
+
+// Flash work runs between ticks, not inside one.
+void server_idle(void) {
+    s_idle_tick = s_tick;
+    if (!persist_prepare()) persist_poll(net_millis());
+}
+
 void server_tick(void) {
+#ifdef BARESKIES_TEST_COMMANDS
+    uint32_t started = net_micros();
+#endif
     uint32_t now = net_millis();
     s_tick++;
     s_world_age++;
-    persist_poll(now);
+    if (s_tick - s_idle_tick > TICKS_PER_SECOND) persist_poll(now); // never idle: save anyway
+    smelting_tick();
+    storage_tick();
+    story_tick();
+    records_tick();
+#ifndef COMBAT_FIXTURE
+    travel_tick();
+#endif
+#ifdef BARESKIES_TEST_COMMANDS
+    perf.measuring = true;
+    uint32_t mark = net_micros();
+    int active = 0;
+    for (int i=1; i<=8; ++i) active += entities[i].kind != ENT_NONE;
+    if (active > perf.peak_mobs) perf.peak_mobs = active;
+#endif
+    combat_tick();
+#ifdef BARESKIES_TEST_COMMANDS
+    mark = measure_step(mark, &perf.combat);
+#endif
+#ifndef COMBAT_FIXTURE
+    mobs_tick();
+#endif
+#ifdef BARESKIES_TEST_COMMANDS
+    mark = measure_step(mark, &perf.mobs);
+#endif
+#ifndef COMBAT_FIXTURE
+    wick_tick();
+#endif
+#ifdef BARESKIES_TEST_COMMANDS
+    mark = measure_step(mark, &perf.wick);
+#endif
+    entity_sync();
+#ifdef BARESKIES_TEST_COMMANDS
+    measure_step(mark, &perf.sync);
+    perf.measuring = false;
+    if (++perf.ticks % TICKS_PER_SECOND == 0) {
+        for (int i=0; i<MAX_CONNS; ++i) {
+            if (perf.bytes[i] > perf.peak_bytes) perf.peak_bytes = perf.bytes[i];
+            perf.bytes[i] = 0;
+        }
+    }
+#endif
     for (int c = 0; c < MAX_CONNS; c++) {
         conn_t *p = &s_conn[c];
         if (!p->used) continue;
@@ -1278,4 +1512,11 @@ void server_tick(void) {
         }
         net_flush(c);
     }
+#ifdef BARESKIES_TEST_COMMANDS
+    uint32_t elapsed = measure_step(started, &perf.worst) - started;
+    if (active == 8) {
+        ++perf.full_ticks;
+        if (elapsed > perf.full_worst) perf.full_worst = elapsed;
+    }
+#endif
 }

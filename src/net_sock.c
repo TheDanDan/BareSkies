@@ -9,6 +9,7 @@
 #include "config.h"
 
 #ifdef _WIN32
+  #include <io.h>
   #include <winsock2.h>
   #include <ws2tcpip.h>
   #include <windows.h>
@@ -159,10 +160,19 @@ void net_close(int c) {
 
 // ---- persistence backend (PC): world.bin, replaced atomically via rename ----
 #include "persist.h"
-bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, const void *b, uint32_t nb) {
+bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, const void *b, uint32_t nb,
+                           const void *g, uint32_t ng) {
     FILE *f = fopen("world.bin.tmp", "wb");
     if (!f) return false;
-    bool ok = fwrite(h, sizeof(*h), 1, f) == 1 && (!na || fwrite(a, na, 1, f) == 1) && (!nb || fwrite(b, nb, 1, f) == 1);
+    bool ok = fwrite(h, sizeof(*h), 1, f) == 1 && (!na || fwrite(a, na, 1, f) == 1) && (!nb || fwrite(b, nb, 1, f) == 1) &&
+              (!ng || fwrite(g, ng, 1, f) == 1);
+    // On disk before the rename, so power loss can't leave an empty world.bin.
+    ok = ok && fflush(f) == 0;
+#ifdef _WIN32
+    ok = ok && _commit(_fileno(f)) == 0;
+#else
+    ok = ok && fsync(fileno(f)) == 0;
+#endif
     ok = (fclose(f) == 0) && ok;
     if (!ok) return false;
 #ifdef _WIN32
@@ -171,12 +181,15 @@ bool persist_backend_write(const persist_hdr_t *h, const void *a, uint32_t na, c
     return rename("world.bin.tmp", "world.bin") == 0;
 #endif
 }
-bool persist_backend_read(persist_hdr_t *h, void *a, uint32_t max_a, void *b, uint32_t max_b) {
+bool persist_backend_prepare(uint32_t len) { (void)len; return false; }
+bool persist_backend_read(persist_hdr_t *h, void *a, uint32_t max_a, void *b, uint32_t max_b,
+                          void *g, uint32_t ng) {
     FILE *f = fopen("world.bin", "rb");
     if (!f) return false;
     bool ok = fread(h, sizeof(*h), 1, f) == 1 && persist_compatible(h);
     uint32_t na = ok ? h->dir_n * 4u : 0, nb = ok ? h->rec_n * 4u : 0;
-    ok = ok && na <= max_a && nb <= max_b && (!na || fread(a, na, 1, f) == 1) && (!nb || fread(b, nb, 1, f) == 1);
+    ok = ok && na <= max_a && nb <= max_b && h->game_len == ng && (!na || fread(a, na, 1, f) == 1) &&
+         (!nb || fread(b, nb, 1, f) == 1) && (!ng || fread(g, ng, 1, f) == 1);
     fclose(f);
-    return ok && persist_crc32(persist_crc32(persist_header_crc(h), a, na), b, nb) == h->crc;
+    return ok && persist_crc32(persist_crc32(persist_crc32(persist_header_crc(h), a, na), b, nb), g, ng) == h->crc;
 }

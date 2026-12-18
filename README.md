@@ -23,7 +23,7 @@ Minecraft **1.21.8** (protocol 772) · RP2040 (264 KB SRAM) · inspired by [bare
 - There is no death screen: you respawn at spawn at once, with full health and your inventory.
 - Hunger stays full. Disconnecting clears your inventory. Drops go straight to the hotbar and are lost if it is full.
 - Multiplayer: up to 4 players see each other move, plus chat and tab list
-- Commands include `/spawn`, `/islands`, `/island <n>`, `/seed`. Anyone can use `/gamemode creative` and `/gamemode survival` for testing.
+- Commands include `/islands`, `/perf`, `/seed`. Teleport and creative commands require a test build.
 - Block edits saved to flash (Pico) or `world.bin` (PC), so builds survive power cycles
 - Chunk streaming around each player and keep-alive
 
@@ -106,8 +106,18 @@ frames larger than 256 bytes.
 `tools/test_bot.js` is an end-to-end test using mineflayer (a 1.21.8 protocol implementation).
 It logs in, decodes every chunk, checks the terrain, digs a block and runs commands.
 `tools/test_survival.js` checks mining, crafting, drags, double-clicks, placement, damage, the void and respawn.
-Both tests switch to creative at the end and put back every block they changed, so you can run them
-against your own world.
+Both tests switch to creative at the end to put blocks back. Run them on a disposable
+world with an explicit test build. Add `-DBARESKIES_TEST_COMMANDS=ON` when configuring
+a separate build directory. This enables creative mode, teleportation and load generation.
+On the Pico this build uses a separate pair of save slots immediately before the production
+slots. Keep the bridge local and reflash the default firmware after testing.
+
+Run `node tools/test_watch.js` against the default build to check command restrictions.
+With a test build use `node tools/test_watch.js 127.0.0.1 25565 load` to sample full
+ticks, combat, mob AI, Wick and entity sends. The counters measure the server tick
+including chunk work and flushing, excluding the transport poll between ticks. Entity
+traffic includes framed packets sent during combat, AI and replication, measured per
+connection over 20-tick periods. The full-load count requires eight live hostiles.
 
 ```sh
 cd tools && npm install && node test_bot.js 127.0.0.1 25565

@@ -13,13 +13,17 @@ pico_sdk_init()
 
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 add_executable(bareskies
-    ${ROOT}/src/inventory.c ${ROOT}/src/survival.c ${ROOT}/src/gen_survival.c
+    ${ROOT}/src/game.c ${ROOT}/src/inventory.c ${ROOT}/src/survival.c ${ROOT}/src/gen_survival.c
     ${ROOT}/src/main.c ${ROOT}/src/server.c ${ROOT}/src/chunk.c
     ${ROOT}/src/world.c ${ROOT}/src/mcbuf.c ${ROOT}/src/gen_data.c ${ROOT}/src/persist.c ${ROOT}/src/edits.c ${ROOT}/src/deflate.c
     net_usb.c usb_descriptors.c persist_flash.c)
 target_include_directories(bareskies PRIVATE ${ROOT}/include ${CMAKE_CURRENT_LIST_DIR})
 target_compile_definitions(bareskies PRIVATE PLATFORM_PICO)
 target_link_libraries(bareskies pico_stdlib pico_unique_id pico_rand hardware_flash tinyusb_device tinyusb_board)
+option(BARESKIES_TEST_COMMANDS "Enable destructive development commands for local bot tests" OFF)
+if(BARESKIES_TEST_COMMANDS)
+    target_compile_definitions(bareskies PRIVATE BARESKIES_TEST_COMMANDS)
+endif()
 target_compile_options(bareskies PRIVATE -O2 -Wall -Wno-unused-parameter)
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_compile_options(bareskies PRIVATE -fstack-usage)

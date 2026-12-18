@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include "world.h"
 #include "edits.h"
+#include "game.h"
 #include "../pico/persist_flash.c"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -50,7 +51,7 @@ int main(void) {
     for (int i = 1; i < 2; ++i) {
         persist_hdr_t other = h;
         ++other.gen_ver;
-        other.crc = persist_crc32(persist_header_crc(&other), slot_ptr(1) + sizeof h, 8);
+        other.crc = persist_crc32(persist_header_crc(&other), slot_ptr(1) + sizeof h, 8 + sizeof g_game);
         memcpy(flash + SLOT_SIZE, &other, sizeof other);
         CHECK(load() && newest_slot() == 0);
         CHECK(persist_save() && slot_serial(0) == 1 && newest_slot() == 1);

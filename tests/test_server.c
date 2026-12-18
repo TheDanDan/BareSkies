@@ -30,6 +30,8 @@ uint32_t net_random32(void) { return WORLD_SEED; }
 bool persist_save(void) { return true; }
 void persist_poll(uint32_t now) {}
 void persist_mark_dirty(void) {}
+void persist_request(void) {}
+bool persist_prepare(void) { return false; }
 bool persist_read_only(void) { return false; }
 
 bool net_send(int c, const void *data, int len) {
@@ -55,8 +57,9 @@ bool net_send(int c, const void *data, int len) {
     } else if (id == S_CONTAINER_CONTENT) {
         mirror.window = rb_varint(&r);
         mirror.state = rb_varint(&r);
-        CHECK(rb_varint(&r) == SLOT_COUNT);
-        for (int i = 0; i < SLOT_COUNT; ++i) mirror.slots[i] = read_stack(&r);
+        int slots = mirror.window == WIN_CHEST ? 45 : mirror.window == WIN_FURNACE ? 39 : 46;
+        CHECK(rb_varint(&r) == slots);
+        for (int i = 0; i < slots; ++i) mirror.slots[i] = read_stack(&r);
         mirror.cursor = read_stack(&r); // every resync carries the cursor
         CHECK(!r.err && r.pos == r.len);
     } else if (id == S_GAME_EVENT) {
@@ -133,7 +136,7 @@ static bool is_locked(stack_t s) { return s.item == I_LOCKED && s.count == 1; }
 static bool mirror_matches(void) {
     inventory_t *inv = &s_conn[0].inv;
     if (mirror.window != inv->window || mirror.state != inv->state) return false;
-    for (int i = 0; i < SLOT_COUNT; ++i)
+    for (int i = 0; i < inventory_slots(inv->window); ++i)
         if (!equal(mirror.slots[i], inventory_view(inv, i))) return false;
     return equal(mirror.cursor, inv->s[INV_CURSOR]);
 }
@@ -199,6 +202,14 @@ static void admission(void) {
     for (int i = 1; i <= 4; ++i) server_on_close(i);
 }
 
+static void fixture_table(void) {
+    conn_t *p = &s_conn[0];
+    int x = (int)p->x + 1, y = (int)p->y, z = (int)p->z;
+    CHECK(world_set_block(x, y, z, B_CRAFTING_TABLE));
+    use_block(0, 0, 1, x, y, z);
+    CHECK(p->inv.window == WIN_TABLE);
+}
+
 static void play(void) {
     conn_t *p = s_conn;
     begin(0, C_CHAT);
@@ -245,7 +256,7 @@ static void play(void) {
     hurt(0, 1, HURT_GENERIC);
     CHECK(p->life.health == 14 && damage_id == DAMAGE_GENERIC);
 
-    open_table(0);
+    fixture_table();
     inventory_t *inv = &p->inv;
     inv->s[INV_GRID] = (stack_t){I_OAK_LOG, 2};
     inventory_update_result(inv);
@@ -312,7 +323,7 @@ static void play(void) {
     deliver();
     CHECK(inv->s[INV_OFFHAND].item == I_TORCH && !inv->s[INV_HOTBAR + 2].count && mirror_matches());
     inv->held = 0;
-    // Creative may set the hotbar and offhand only.
+    // Creative may set the hotbar, offhand and valid armor.
     contents = seen[S_CONTAINER_CONTENT];
     creative_slot(20, I_DIAMOND, 5);
     CHECK(seen[S_CONTAINER_CONTENT] == contents + 1 && mirror_matches());
@@ -327,7 +338,7 @@ static void play(void) {
     inv->s[INV_CURSOR] = (stack_t){I_APPLE, 1};
     packet(0, C_CONTAINER_CLOSE, 1);
     CHECK(!inv->window && !inv->s[INV_GRID].count && inv->s[INV_HOTBAR].item == I_APPLE && mirror_matches());
-    open_table(0);
+    fixture_table();
     // Disconnect with part of an inventory click still buffered.
     const uint8_t partial[] = {10, 0, C_CONTAINER_CLICK, 1};
     server_on_data(0, partial, sizeof partial);
@@ -396,7 +407,7 @@ static void replay(const char *path, bool fresh_state) {
     memset(inv->s, 0, sizeof inv->s);
     inv->window = 0;
     inv->s[INV_HOTBAR] = (stack_t){I_BIRCH_LOG, 2}; // as in the capture
-    open_table(0);
+    fixture_table();
     CHECK(mirror_matches());
     int value = wood_value(inv), clicks = 0, resyncs = 0, modes[7] = {0};
     char line[256];
@@ -554,7 +565,11 @@ static void replay_drags(int count) {
            " %d resynced: they targeted now-locked slots\n", drags - locked, result_syncs, locked);
 }
 
+#include "inventory.inc"
+
 int main(int argc, char **argv) {
+    server_init();
+    inventory_packets();
     server_init();
     admission();
     play();

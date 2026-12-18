@@ -3,7 +3,7 @@
 #include <string.h>
 #include "config.h"
 #include "gen_data.h"
-#include "survival.h"
+#include "game.h"
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s failed\n", __FILE__, __LINE__, #expr); \
@@ -33,13 +33,14 @@ static void drag(inventory_t *inv, int type, const int *slots, int n, bool creat
 }
 
 static void layout(void) {
-    CHECK(sizeof(inventory_t) <= 96);
+    CHECK(sizeof(inventory_t) <= 112);
     CHECK(stack_limit(I_COAL) == 64 && stack_limit(I_WOODEN_AXE) == 1);
     CHECK(stack_limit(-1) == 0 && stack_limit(65535) == 0 && stack_limit(I_LOCKED) == 64);
     CHECK(inventory_index(0, 0) == INV_RESULT && inventory_index(1, 0) == INV_RESULT);
     const int personal[] = {0, 1, 3, 4};
     for (int i = 1; i <= 4; ++i) CHECK(inventory_index(0, i) == INV_GRID + personal[i - 1]);
-    for (int i = 5; i < 36; ++i) CHECK(inventory_index(0, i) == INV_LOCKED);
+    for (int i = 5; i <= 8; ++i) CHECK(inventory_index(0, i) == INV_ARMOR + i - 5);
+    for (int i = 9; i < 36; ++i) CHECK(inventory_index(0, i) == INV_LOCKED);
     for (int i = 0; i < 9; ++i) CHECK(inventory_index(0, 36 + i) == INV_HOTBAR + i);
     CHECK(inventory_index(0, 45) == INV_OFFHAND);
     for (int i = 1; i <= 9; ++i) CHECK(inventory_index(1, i) == INV_GRID + i - 1);
@@ -49,7 +50,7 @@ static void layout(void) {
     CHECK(inventory_index(0, -999) == INV_INVALID);
     inventory_t inv = {0};
     H(0) = st(I_DIRT, 3);
-    CHECK(is(inventory_view(&inv, 9), I_LOCKED, 1) && is(inventory_view(&inv, 5), I_LOCKED, 1));
+    CHECK(is(inventory_view(&inv, 9), I_LOCKED, 1) && is(inventory_view(&inv, 5), 0, 0));
     CHECK(is(inventory_view(&inv, 36), I_DIRT, 3) && is(inventory_view(&inv, 46), 0, 0));
     inv.window = 1;
     CHECK(is(inventory_view(&inv, 36), I_LOCKED, 1) && is(inventory_view(&inv, 37), I_DIRT, 3));
@@ -66,7 +67,7 @@ static void pickup_clicks(void) {
     CHECK(click(&inv, 38, 1, 0) && is(H(2), I_COAL, 1) && is(CUR, I_COAL, 4));   // right places one
     CHECK(click(&inv, 39, 0, 0) && is(H(3), I_COAL, 4) && is(CUR, I_DIRT, 5));   // swap
     CHECK(click(&inv, -1, 0, 0) && is(CUR, I_DIRT, 5));                          // gap between slots
-    for (int slot = 5; slot < 36; slot += 6) {                                   // locked
+    for (int slot = 9; slot < 36; ++slot) {                                   // locked
         CHECK(click(&inv, slot, 0, 0) && click(&inv, slot, 1, 0) && is(CUR, I_DIRT, 5));
         CHECK(is(inventory_view(&inv, slot), I_LOCKED, 1));
     }
@@ -88,7 +89,7 @@ static void quick_moves(void) {
     CHECK(click(&inv, 38, 0, 1) && is(H(2), I_DIRT, 64)); // hotbar to main: locked
     OFF = st(I_APPLE, 3);
     CHECK(click(&inv, 45, 0, 1) && is(OFF, 0, 0) && is(H(1), I_APPLE, 3));
-    CHECK(click(&inv, 12, 0, 1) && click(&inv, 7, 0, 1)); // locked main and armor
+    CHECK(click(&inv, 12, 0, 1) && click(&inv, 7, 0, 1)); // locked main and empty armor
     CUR = st(I_COAL, 2);
     CHECK(click(&inv, -999, 1, 1) && is(CUR, I_COAL, 1)); // shift-click outside drops too
     CHECK(click(&inv, -999, 0, 1) && is(CUR, 0, 0));
@@ -244,6 +245,13 @@ static void drags(void) {
     CHECK(is(H(0), 0, 0) && is(CUR, I_DIRT, 10));
     drag(&inv, 2, (int[]){37, 38}, 2, true);
     CHECK(is(H(0), I_DIRT, 64) && is(H(1), I_DIRT, 64) && is(CUR, 0, 0));
+    // Starting in creative must not allow a survival player to fill stacks.
+    inv = table();
+    CUR = st(I_DIRT, 2);
+    CHECK(inventory_click(&inv, -999, 8, 5, true));
+    CHECK(inventory_click(&inv, 37, 9, 5, true));
+    CHECK(inventory_click(&inv, 38, 9, 5, true));
+    CHECK(click(&inv, -999, 10, 5) && !inv.drag && !H(0).count && !H(1).count && CUR.count == 2);
     // Any other click during a drag cancels it and does nothing.
     inv = table();
     CUR = st(I_DIRT, 4);
@@ -495,7 +503,8 @@ static int property(const int *items, int kinds, int (*weight)(int), bool drops,
 }
 
 static void conservation(void) {
-    const int plain[] = {I_DIRT, I_APPLE, I_STONE_AXE, I_DIAMOND, I_WHEAT_SEEDS};
+    // None of these is a recipe ingredient (apples make soup, diamonds armor).
+    const int plain[] = {I_DIRT, I_GRASS_BLOCK, I_STONE_AXE, I_OAK_SAPLING, I_WHEAT_SEEDS};
     CHECK(!property(plain, 5, one, true, 200, 2));
     // Wood never vanishes. Crafting results are taken by clicks, shift-clicks,
     // hotbar swaps and collected into stacks.
@@ -572,6 +581,57 @@ static void void_falls(void) {
     CHECK(life_void(&l, 5) == 3);
 }
 
+// Two clients interleave drags and arbitrary moves against the same station.
+// Count each item by id across both player records and the one live container.
+static void shared_conservation(int win) {
+    inventory_t players[2] = {{.window=win}, {.window=win}};
+    const int ids[] = {I_COAL, I_RAW_IRON, I_IRON_INGOT, I_DIRT, I_LOG};
+    int initial[5] = {0};
+    stack_t *external = win == WIN_CHEST ? g_game.chests[0].slots : g_game.furnaces[0].slots;
+    int size = win == WIN_CHEST ? 9 : 3;
+    if (win == WIN_FURNACE) {
+        external[2] = st(I_IRON_INGOT, 52);
+        initial[2] = 52;
+    }
+    for (int k = 0; k < 2; ++k) {
+        for (int i = 0; i < 8; ++i) {
+            players[k].s[INV_HOTBAR + i] = st(ids[i % 4], i + 20);
+            initial[i % 4] += i + 20;
+        }
+        players[k].s[INV_OFFHAND] = st(I_LOG, 1);
+        ++initial[4];
+    }
+    for (int t = 0; t < 50000; ++t) {
+        inventory_t *v = &players[random32() % 2];
+        int slot = random32() % 2 ? random32() % size : size + 27 + random32() % 9;
+        int mode = random32() % 7, button = random32() % 2;
+        if (v->drag) {
+            mode = 5;
+            button = (v->drag & ~3) + 1 + (random32() % 4 == 0);
+        } else if (mode == 5) button *= 4;
+        else if (mode == 2) button = button ? 40 : random32() % 9;
+        else if (mode == 3) button = 2;
+        else if (mode == 4) continue; // deliberate deletes covered separately
+        CHECK(click(v, slot, button, mode));
+        int total[5] = {0};
+        for (int owner = 0; owner < 3; ++owner) {
+            stack_t *items = owner == 2 ? external : players[owner].s;
+            for (int i = 0; i < (owner == 2 ? size : INV_STORE); ++i) {
+                stack_t s = items[i];
+                if (!s.count) { CHECK(!s.item); continue; }
+                CHECK(s.count <= stack_limit(s.item));
+                if (owner < 2) CHECK(i >= INV_HOTBAR && i <= INV_CURSOR);
+                else {
+                    CHECK(s.item != I_LOG);
+                    if (win == WIN_FURNACE) CHECK(s.item == (i == 0 ? I_RAW_IRON : i == 1 ? I_COAL : I_IRON_INGOT));
+                }
+                for (int k = 0; k < 5; ++k) if (s.item == ids[k]) total[k] += s.count;
+            }
+        }
+        CHECK(!memcmp(total, initial, sizeof total));
+    }
+}
+
 int main(void) {
     layout();
     pickup_clicks();
@@ -583,6 +643,8 @@ int main(void) {
     storage();
     recipes();
     conservation();
+    shared_conservation(WIN_CHEST);
+    shared_conservation(WIN_FURNACE);
     mining();
     damage();
     void_falls();

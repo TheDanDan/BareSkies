@@ -8,7 +8,7 @@
 #include "gen_data.h"
 
 // Bump whenever generation changes: saves made by another version are discarded.
-#define WORLDGEN_VERSION 5
+#define WORLDGEN_VERSION 6
 #define ISLAND_LANDING_RISE 4 // level 3x3 centre above the surface base
 
 // A compact archipelago: every island extent lies within this Chebyshev radius of spawn.
@@ -25,6 +25,10 @@ enum { RIDGE, MESA, PLATEAU, SPIRES, CRESCENT, SHAPE_COUNT };
 // that type: at the tips of hanging spires and the keel, on cavern ceilings, in veins
 // or (World Tree) in the crown. Story and recipe code can key progression on these.
 extern const uint16_t ISLAND_SIGNATURE[MC_BIOME_COUNT];
+// Island types on the story path get a walkable outcrop of this block.
+#define OUTCROP_BIOMES ((1u << BIOME_CLOUD_SEA) | (1u << BIOME_EMBER_ISLE) | (1u << BIOME_WORLD_TREE) | \
+                        (1u << BIOME_SKY_RUINS) | (1u << BIOME_BADLANDS) | (1u << BIOME_CRYSTAL_GROVE))
+#define OUTCROP_BLOCK(biome) ((biome) == BIOME_CRYSTAL_GROVE ? B_AMETHYST : ISLAND_SIGNATURE[biome])
 
 typedef struct {
     int8_t dx, dz;
@@ -47,6 +51,7 @@ typedef struct {
     uint8_t cavern;        // cavern radius, 0 if none
     int8_t lake_x, lake_z; // enclosed lake or pond centre relative to the landing
     uint8_t lake_r;        // 0 if none
+    int8_t crop_x, crop_z; // signature outcrop (3 surface blocks) relative to the landing, 0 0 if none
 } island_t;
 
 typedef struct {
@@ -71,6 +76,12 @@ void world_init_fallback(uint32_t seed); // exercise the recovery layout in host
 bool world_set_block(int32_t x, int32_t y, int32_t z, uint16_t state);
 // Current block state at a position (generation + edits). Moderately expensive.
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z);
+// Natural surface, before decoration and edits. -1 means open sky.
+int world_surface_y(int x, int z);
+
+// Eight generated cells starting at y, without layers or edits. Returns the
+// island index (-1 for empty sky) and the generated surface elevation.
+int world_probe_column(int x, int y, int z, uint16_t cells[8], int *top);
 
 // ---- chunk generation ----
 #define CG_MAX_TREES   17
@@ -109,3 +120,12 @@ void chunkgen_prepare(chunkgen_t *g, int32_t cx, int32_t cz);
 bool chunkgen_section_maybe_nonempty(const chunkgen_t *g, int sy);
 // Fill a 16x16x16 section (index = (y*16 + z)*16 + x) with block states.
 void chunkgen_fill_section(const chunkgen_t *g, int sy, uint16_t *out);
+
+// Protected overlays override edits. Return -1 for no override. Optional
+// section callbacks receive out == NULL for a cheap intersection test.
+typedef struct {
+    int (*block)(int x,int y,int z);
+    bool (*section)(int cx,int sy,int cz,uint16_t *out);
+} world_layer_t;
+enum { LAYER_STORY, LAYER_WICK, LAYER_COUNT };
+extern world_layer_t world_layers[LAYER_COUNT];
