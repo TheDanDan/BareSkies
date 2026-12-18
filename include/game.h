@@ -57,6 +57,10 @@ typedef struct {
     uint16_t hp, max_hp;
     uint8_t kind, flags, yaw, pitch; // entity flags metadata and byte angles
 } entity_t;
+// entity_t.flags: written by AI, mirrored to clients by combat.inc. EF_ALT is
+// read at spawn (Deckhand as zombified piglin). Pose is a POSE_* code << 4.
+enum { EF_FIRE=1, EF_AGGRO=2, EF_ALT=4, EF_GLOW=8, EF_POSE=0x70, EF_INVISIBLE=0x80 };
+enum { POSE_STAND, POSE_SLIDE, POSE_SHOOT, POSE_INHALE, POSE_LONG_JUMP, POSE_EMERGE, POSE_DIG, POSE_SLEEP };
 typedef struct {
     int source; // entity slot or -1 for environment
     int hp;

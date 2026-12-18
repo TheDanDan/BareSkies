@@ -10,9 +10,9 @@ Shared contract b87ed75 passed 8/8, Pico 106372/94452 B. All workers started fro
 |---|---|---|---|---|---|
 | Inventory | Codex | t3/inventory-click-modes | merged 65acdba | combined 107668/94500 B, delta 3832/48, 8 suites passed | 8/1 |
 | Recipes | Sonnet | t3/recipes-smelting-stream | merged 7ba9f90 | 110524/94500 B, delta 2856/0, 9 suites and recipe bot passed | 14/2 incl stations |
-| Combat | Opus | t3/combat-stream | ready 54cd0be | combat.inc, entities and melee | 16/6 |
+| Combat | Opus | t3/combat-stream | merged 54cd0be | 118660/95416 B, delta 6512/816, 11 suites and combat demo bot passed | 16/6 |
 | Ordinary mobs | Codex | t3/ordinary-mob-engine | ready 3aa42a6 | mobs.inc, inference and retraining | 20/3 |
-| Wick | Codex | t3/wick-boss-stream | implementing | wick.inc including stair, deck, Lullaby and Catch | 12/2 |
+| Wick | Codex | t3/wick-boss-stream | ready ee93017 | wick.inc including stair, deck, Lullaby and Catch | 12/2 |
 | Story | Opus | t3/story-progression | ready 84acdc7 | story.inc, outcrops, ritual, trials, ending | 7/1 |
 | Travel | Codex | t3/implement-travel-stream | ready 50f4aa1 | travel.inc, Hook, Breath, charms, soup | 3/0.5 |
 | Saves | Sonnet | t3/implement-saves-stream | merged a80a767 | 112148/94600 B, delta 1624/100, 10 suites and records bot passed | 2/2.5 incl players |
@@ -20,7 +20,7 @@ Shared contract b87ed75 passed 8/8, Pico 106372/94452 B. All workers started fro
 ## Dec 18 reset window
 
 08:07-13:07 Toronto. Reserve 45 min minimum (12:22 onward) exclusively for integration and board tests. Five interrupted workers resumed on original checkouts at 08:07 with instructions to commit and push immediately. Generated-token planning caps (including reasoning, not measured billing): combat 7500, story 14500, travel 4500, mobs 6500, Wick 8500. Total 41500 worker tokens. Allot 22500 to integration (at least 9600 reserved for final verification). Separate training agent shares quota, outside these estimates. At 08:08 estimated spend 1k integration plus 0-5k worker, exact usage unavailable.
-Training WIP 2c8f69c, do not modify training branch. Inventory and recipes merged following staged tests, saves done, combat then mobs, travel, story and Wick next. Build_pc and build_pico are release. build_dev (PC) and build_probe (Pico) include test commands. Rebuild both variants before bots. Copy tools/test_*.js into %TEMP%/work/client. Stop existing bridge before flashing. Test default firmware last and leave bridge running.
+Training WIP 2c8f69c, do not modify training branch. Inventory and recipes merged following staged tests, saves and combat done, mobs, travel, story and Wick next. Build_pc and build_pico are release. build_dev (PC) and build_probe (Pico) include test commands. Rebuild both variants before bots. Copy tools/test_*.js into %TEMP%/work/client. Stop existing bridge before flashing. Test default firmware last and leave bridge running.
 
 ## Integration checks
 
@@ -28,6 +28,8 @@ The default build disables development commands. 8/8 host tests, lake build and 
 Review Anchor combat and targeting, arena cooldown, nonduplication of station vs player slots, command gates, story items and all branch contracts during merging. Test worktrees should use the test option for bots requiring creative. Rebuild after each merge and record actual deltas below.
 
 08:11 estimate 29400 workers reported plus Wick up to 8500 and integration ~3200 generated tokens. Combined progression workers exceed the 12 KiB flash allocation in isolation. Optimize integrated image and measure. No hardware touched yet.
+
+08:13 all workers pushed. Worker token reports total ~36400 generated since reset. Next merge mobs 3aa42a6 then travel 50f4aa1 then story 84acdc7 and Wick ee93017. See tests/WICK.md there for tuning sync.
 
 ## Worker instructions
 
