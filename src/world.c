@@ -1061,6 +1061,31 @@ static uint16_t generated_block(int32_t x, int32_t y, int32_t z) {
     return y == c.top + 1 ? decor_block(x, z, &c) : B_AIR;
 }
 
+int world_probe_column(int x, int y, int z, uint16_t cells[8], int *top) {
+    candidates_t near;
+    column_t c;
+    memset(cells, 0, 8 * sizeof *cells);
+    *top = -1;
+    candidates(&near, x, z, 1, NULL);
+    const island_t *a = column_at(&near, x, z, &c);
+    if (!a) return -1;
+    *top = c.top;
+    if (y <= c.top) {
+        uint32_t hashes[2] = {cell_hash(x, y, z), cell_hash(x, y + 7, z)};
+        paint(&c, x, z, y, y + 7, cells, 1, hashes, 1);
+    }
+    if (y + 7 > c.top) {
+        tree_t trees[5];
+        int n = trees_at(&near, x, z, 1, trees);
+        for (int h = max(y, c.top + 1); h <= y + 7; ++h) {
+            for (int k = 0; k < n && !cells[h-y]; ++k)
+                cells[h-y] = tree_at(&trees[k], x, h, z, -trees[k].lx, -trees[k].lz, c.top);
+            if (!cells[h-y] && h == c.top + 1) cells[h-y] = decor_block(x, z, &c);
+        }
+    }
+    return (int)(a - g_world.islands);
+}
+
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z) {
     for (int i=LAYER_COUNT-1; i>=0; --i) {
         if (!world_layers[i].block) continue;

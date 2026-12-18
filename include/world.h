@@ -72,6 +72,10 @@ bool world_set_block(int32_t x, int32_t y, int32_t z, uint16_t state);
 // Current block state at a position (generation + edits). Moderately expensive.
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z);
 
+// Eight generated cells starting at y, without layers or edits. Returns the
+// island index (-1 for empty sky) and the generated surface elevation.
+int world_probe_column(int x, int y, int z, uint16_t cells[8], int *top);
+
 // ---- chunk generation ----
 #define CG_MAX_TREES   17
 
