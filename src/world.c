@@ -341,6 +341,9 @@ static void finish_column(int i, int x, int z, column_t *c) {
     }
     c->hang = hang | (r >> 12 & 15) << 4;
     if (iabs(x - a->x) <= 1 && iabs(z - a->z) <= 1) c->edge = 255;
+    // The outcrop: three flush surface blocks, flagged in the spare top bit of patch.
+    int u = x - a->x - a->crop_x, v = z - a->z - a->crop_z;
+    if ((a->crop_x | a->crop_z) && !g_world.phase[i] && u >= 0 && v >= 0 && u + v <= 1) c->patch |= 0x80;
 }
 
 // ---------------- island layout ----------------
@@ -496,6 +499,7 @@ static const int8_t FALLBACK[ISLANDS_MAX][3] = {
 // A crowded archipelago can wall itself in: start over a few times with
 // fresh choices before falling back to the grid.
 #define LAYOUT_ATTEMPTS 4
+static void place_outcrops(void);
 static void init_layout(uint32_t seed, int attempt) {
     bool fallback = attempt == LAYOUT_ATTEMPTS;
     memset(&g_world, 0, sizeof g_world);
@@ -556,6 +560,7 @@ static void init_layout(uint32_t seed, int attempt) {
     }
     g_world.island_count = count;
     g_world.spawn_y = g_world.islands[0].top + ISLAND_LANDING_RISE + 1;
+    place_outcrops();
 }
 
 void world_init(uint32_t seed) { init_layout(seed, 0); }
@@ -570,6 +575,7 @@ static uint16_t ground(int x, int z, const column_t *c, const style_t *s) {
         if (c->surface == WARPED) return B_WARPED_NYLIUM;
         return hash2(g_world.seed + SALT_DECOR, x, z) & 1 ? B_SOUL_SAND : B_SOUL_SOIL;
     }
+    if (c->patch & 0x80) return OUTCROP_BLOCK(c->biome);
     if (c->edge == 255) return s->top;
     // Peaks of mesas and spires carry the signature in places.
     if (c->top - c->base >= 18 && (c->warp & 7) == 0 && solid_signature(c->biome))
@@ -653,7 +659,7 @@ static void paint(const column_t *c, int x, int z, int ylo, int yhi,
 
 // Single-block ground cover. Plant kinds follow the smooth patch field.
 static uint16_t decor_block(int32_t x, int32_t z, const column_t *c) {
-    if (c->edge > 235 || c->water) return B_AIR;
+    if (c->edge > 235 || c->water || (c->patch & 0x80)) return B_AIR;
     uint32_t h = hash2(g_world.seed + SALT_DECOR, x, z);
     if (c->surface != OVERWORLD) {
         uint32_t r = h % 1000;
@@ -1059,6 +1065,36 @@ static uint16_t generated_block(int32_t x, int32_t y, int32_t z) {
         if (b != B_AIR) return b;
     }
     return y == c.top + 1 ? decor_block(x, z, &c) : B_AIR;
+}
+
+// First seed-shuffled spot 6..14 blocks from the landing where three level,
+// dry, inland surface columns have two clear blocks above them.
+static void place_outcrops(void) {
+    for (int i = 1; i < g_world.island_count; ++i) {
+        island_t *a = &g_world.islands[i];
+        if (!(OUTCROP_BIOMES >> a->biome & 1)) continue;
+        uint32_t h = mix32(g_world.seed + (uint32_t)i);
+        for (int k = 0; k < 144; ++k) {
+            int d = 6 + (int)((k + (h >> 8)) % 9), t = (int)(k + h) & 15;
+            a->crop_x = (int8_t)(dir[t][0] * d / 16);
+            a->crop_z = (int8_t)(dir[t][1] * d / 16);
+            int x = a->x + a->crop_x, z = a->z + a->crop_z, top = -1;
+            bool ok = true;
+            for (int n = 0; n < 3 && ok; ++n) {
+                int cx = x + (n == 1), cz = z + (n == 2);
+                column_t c;
+                ok = surface_at(a, cx, cz, &c);
+                if (!ok) break;
+                finish_column(i, cx, cz, &c);
+                if (top < 0) top = c.top;
+                ok = c.top == top && !c.water && c.edge < 200 && (c.patch & 0x80) &&
+                     c.top >= a->top && c.top <= a->top + 10 &&
+                     generated_block(cx, top + 1, cz) == B_AIR && generated_block(cx, top + 2, cz) == B_AIR;
+            }
+            if (ok) break;
+            a->crop_x = a->crop_z = 0;
+        }
+    }
 }
 
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z) {

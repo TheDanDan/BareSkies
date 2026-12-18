@@ -677,7 +677,7 @@ static void mine(int c, int action, int x, int y, int z) {
     random ^= random << 13;
     random ^= random >> 17;
     random ^= random << 5;
-    uint16_t drop = mining_drop(state, tool, random);
+    uint16_t drop = story_drop(state, mining_drop(state, tool, random));
     if (drop) {
         inventory_add(&p->inv, (stack_t){drop, 1});
         send_inventory(c);

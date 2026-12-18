@@ -8,7 +8,7 @@
 #include "gen_data.h"
 
 // Bump whenever generation changes: saves made by another version are discarded.
-#define WORLDGEN_VERSION 5
+#define WORLDGEN_VERSION 6
 #define ISLAND_LANDING_RISE 4 // level 3x3 centre above the surface base
 
 // A compact archipelago: every island extent lies within this Chebyshev radius of spawn.
@@ -25,6 +25,10 @@ enum { RIDGE, MESA, PLATEAU, SPIRES, CRESCENT, SHAPE_COUNT };
 // that type: at the tips of hanging spires and the keel, on cavern ceilings, in veins
 // or (World Tree) in the crown. Story and recipe code can key progression on these.
 extern const uint16_t ISLAND_SIGNATURE[MC_BIOME_COUNT];
+// Island types on the story path get a walkable outcrop of this block.
+#define OUTCROP_BIOMES ((1u << BIOME_CLOUD_SEA) | (1u << BIOME_EMBER_ISLE) | (1u << BIOME_WORLD_TREE) | \
+                        (1u << BIOME_SKY_RUINS) | (1u << BIOME_BADLANDS) | (1u << BIOME_CRYSTAL_GROVE))
+#define OUTCROP_BLOCK(biome) ((biome) == BIOME_CRYSTAL_GROVE ? B_AMETHYST : ISLAND_SIGNATURE[biome])
 
 typedef struct {
     int8_t dx, dz;
@@ -47,6 +51,7 @@ typedef struct {
     uint8_t cavern;        // cavern radius, 0 if none
     int8_t lake_x, lake_z; // enclosed lake or pond centre relative to the landing
     uint8_t lake_r;        // 0 if none
+    int8_t crop_x, crop_z; // signature outcrop (3 surface blocks) relative to the landing, 0 0 if none
 } island_t;
 
 typedef struct {
