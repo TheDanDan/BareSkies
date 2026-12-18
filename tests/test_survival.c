@@ -39,7 +39,8 @@ static void layout(void) {
     CHECK(inventory_index(0, 0) == INV_RESULT && inventory_index(1, 0) == INV_RESULT);
     const int personal[] = {0, 1, 3, 4};
     for (int i = 1; i <= 4; ++i) CHECK(inventory_index(0, i) == INV_GRID + personal[i - 1]);
-    for (int i = 5; i < 36; ++i) CHECK(inventory_index(0, i) == INV_LOCKED);
+    for (int i = 5; i <= 8; ++i) CHECK(inventory_index(0, i) == INV_ARMOR + i - 5);
+    for (int i = 9; i < 36; ++i) CHECK(inventory_index(0, i) == INV_LOCKED);
     for (int i = 0; i < 9; ++i) CHECK(inventory_index(0, 36 + i) == INV_HOTBAR + i);
     CHECK(inventory_index(0, 45) == INV_OFFHAND);
     for (int i = 1; i <= 9; ++i) CHECK(inventory_index(1, i) == INV_GRID + i - 1);
@@ -49,7 +50,7 @@ static void layout(void) {
     CHECK(inventory_index(0, -999) == INV_INVALID);
     inventory_t inv = {0};
     H(0) = st(I_DIRT, 3);
-    CHECK(is(inventory_view(&inv, 9), I_LOCKED, 1) && is(inventory_view(&inv, 5), I_LOCKED, 1));
+    CHECK(is(inventory_view(&inv, 9), I_LOCKED, 1) && is(inventory_view(&inv, 5), 0, 0));
     CHECK(is(inventory_view(&inv, 36), I_DIRT, 3) && is(inventory_view(&inv, 46), 0, 0));
     inv.window = 1;
     CHECK(is(inventory_view(&inv, 36), I_LOCKED, 1) && is(inventory_view(&inv, 37), I_DIRT, 3));
@@ -66,7 +67,7 @@ static void pickup_clicks(void) {
     CHECK(click(&inv, 38, 1, 0) && is(H(2), I_COAL, 1) && is(CUR, I_COAL, 4));   // right places one
     CHECK(click(&inv, 39, 0, 0) && is(H(3), I_COAL, 4) && is(CUR, I_DIRT, 5));   // swap
     CHECK(click(&inv, -1, 0, 0) && is(CUR, I_DIRT, 5));                          // gap between slots
-    for (int slot = 5; slot < 36; slot += 6) {                                   // locked
+    for (int slot = 9; slot < 36; ++slot) {                                   // locked
         CHECK(click(&inv, slot, 0, 0) && click(&inv, slot, 1, 0) && is(CUR, I_DIRT, 5));
         CHECK(is(inventory_view(&inv, slot), I_LOCKED, 1));
     }
@@ -88,7 +89,7 @@ static void quick_moves(void) {
     CHECK(click(&inv, 38, 0, 1) && is(H(2), I_DIRT, 64)); // hotbar to main: locked
     OFF = st(I_APPLE, 3);
     CHECK(click(&inv, 45, 0, 1) && is(OFF, 0, 0) && is(H(1), I_APPLE, 3));
-    CHECK(click(&inv, 12, 0, 1) && click(&inv, 7, 0, 1)); // locked main and armor
+    CHECK(click(&inv, 12, 0, 1) && click(&inv, 7, 0, 1)); // locked main and empty armor
     CUR = st(I_COAL, 2);
     CHECK(click(&inv, -999, 1, 1) && is(CUR, I_COAL, 1)); // shift-click outside drops too
     CHECK(click(&inv, -999, 0, 1) && is(CUR, 0, 0));

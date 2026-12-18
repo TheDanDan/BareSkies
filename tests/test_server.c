@@ -55,8 +55,9 @@ bool net_send(int c, const void *data, int len) {
     } else if (id == S_CONTAINER_CONTENT) {
         mirror.window = rb_varint(&r);
         mirror.state = rb_varint(&r);
-        CHECK(rb_varint(&r) == SLOT_COUNT);
-        for (int i = 0; i < SLOT_COUNT; ++i) mirror.slots[i] = read_stack(&r);
+        int slots = mirror.window == WIN_CHEST ? 45 : mirror.window == WIN_FURNACE ? 39 : 46;
+        CHECK(rb_varint(&r) == slots);
+        for (int i = 0; i < slots; ++i) mirror.slots[i] = read_stack(&r);
         mirror.cursor = read_stack(&r); // every resync carries the cursor
         CHECK(!r.err && r.pos == r.len);
     } else if (id == S_GAME_EVENT) {
@@ -133,7 +134,7 @@ static bool is_locked(stack_t s) { return s.item == I_LOCKED && s.count == 1; }
 static bool mirror_matches(void) {
     inventory_t *inv = &s_conn[0].inv;
     if (mirror.window != inv->window || mirror.state != inv->state) return false;
-    for (int i = 0; i < SLOT_COUNT; ++i)
+    for (int i = 0; i < inventory_slots(inv->window); ++i)
         if (!equal(mirror.slots[i], inventory_view(inv, i))) return false;
     return equal(mirror.cursor, inv->s[INV_CURSOR]);
 }
@@ -312,7 +313,7 @@ static void play(void) {
     deliver();
     CHECK(inv->s[INV_OFFHAND].item == I_TORCH && !inv->s[INV_HOTBAR + 2].count && mirror_matches());
     inv->held = 0;
-    // Creative may set the hotbar and offhand only.
+    // Creative may set the hotbar, offhand and valid armor.
     contents = seen[S_CONTAINER_CONTENT];
     creative_slot(20, I_DIAMOND, 5);
     CHECK(seen[S_CONTAINER_CONTENT] == contents + 1 && mirror_matches());

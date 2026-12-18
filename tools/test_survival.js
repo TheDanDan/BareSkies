@@ -135,7 +135,8 @@ async function run () {
   assert.equal(bot.health, 20)
   assert.equal(window.items.length, 46)
   step = 'locked slots'
-  for (let slot = 5; slot < 36; slot++) assert.equal(window.items[slot].itemId, LOCKED, 'slot ' + slot)
+  for (let slot = 5; slot <= 8; slot++) assert.equal(window.items[slot].itemCount, 0)
+  for (let slot = 9; slot < 36; slot++) assert.equal(window.items[slot].itemId, LOCKED, 'slot ' + slot)
   const spawn = bot.entity.position.clone()
   const id = name => bot.registry.itemsByName[name].id
   const count = item => window.items.slice(1).reduce((sum, s) => sum + (s.itemId === item ? s.itemCount : 0), 0)

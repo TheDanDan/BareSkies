@@ -54,6 +54,7 @@
 #define S_SPAWN_POSITION      0x5A
 #define S_SET_HEALTH          0x61
 #define S_SET_HELD            0x62
+#define S_PLAYER_INVENTORY    0x65
 #define S_SET_TIME            0x6A
 #define S_SYSTEM_CHAT         0x72
 #define S_UPDATE_ATTRIBUTES   0x7C
@@ -345,11 +346,18 @@ static void send_inventory(int c) {
     wb_varint(w, inv->window);
     inv->state = (inv->state + 1) & 0x7fff;
     wb_varint(w, inv->state);
-    wb_varint(w, SLOT_COUNT);
+    int slots = inventory_slots(inv->window);
+    wb_varint(w, slots);
     // Every resync carries the cursor too, so the client never shows phantom items.
-    for (int i = 0; i < SLOT_COUNT; ++i) write_stack(w, inventory_view(inv, i));
+    for (int i = 0; i < slots; ++i) write_stack(w, inventory_view(inv, i));
     write_stack(w, inv->s[INV_CURSOR]);
     pk_send(c);
+    if (inv->window) { // F also changes a slot outside this menu.
+        w = pk(S_PLAYER_INVENTORY);
+        wb_varint(w, 40);
+        write_stack(w, inv->s[INV_OFFHAND]);
+        pk_send(c);
+    }
 }
 
 static stack_t read_prediction(rbuf_t *r) {
@@ -371,49 +379,76 @@ static bool equal_stack(stack_t a, stack_t b) {
     return a.item == b.item && a.count == b.count;
 }
 
+static bool storage_valid(int c);
+static void storage_changed(int c);
+
 static void container_click(int c, rbuf_t *r) {
     inventory_t *inv = &s_conn[c].inv;
     bool creative = s_conn[c].gamemode;
     int window = rb_varint(r), state = rb_varint(r);
     int slot = (int16_t)rb_u16(r), button = (int8_t)rb_u8(r), mode = rb_varint(r);
     int n = rb_varint(r);
-    if (window != inv->window || n < 0 || n > SLOT_COUNT) { send_inventory(c); return; }
+    int slots = inventory_slots(inv->window);
+    bool shared = inv->window >= WIN_CHEST;
+    if (shared && !storage_valid(c)) return;
+    if (window != inv->window || n < 0 || n > slots || state < 0 || state > 32767 ||
+        (shared && state != inv->state)) {
+        // A peer may have replaced the stack under a queued Q or swap.
+        inv->drag = inv->drag_set = 0;
+        send_inventory(c);
+        return;
+    }
     // Omitted slots are predicted unchanged. Predictions never become inventory.
     static stack_t predicted[SLOT_COUNT];
-    for (int i = 0; i < SLOT_COUNT; ++i) predicted[i] = inventory_view(inv, i);
+    for (int i = 0; i < slots; ++i) predicted[i] = inventory_view(inv, i);
+    stack_t before[9];
+    int external = shared ? slots - 36 : 0;
+    for (int i = 0; i < external; ++i) before[i] = predicted[i];
     for (int i = 0; i < n && !r->err; ++i) {
         int index = rb_u16(r);
-        if (index >= SLOT_COUNT) { send_inventory(c); return; }
+        if (index >= slots) { send_inventory(c); return; }
         predicted[index] = read_prediction(r);
     }
     stack_t cursor = read_prediction(r);
-    // Like vanilla, process queued clicks with an old state id and then resync.
-    bool sync = r->err || r->pos != r->len || !inventory_click(inv, slot, button, mode, creative) ||
-                state != inv->state || !equal_stack(inv->s[INV_CURSOR], cursor);
-    for (int i = 0; i < SLOT_COUNT && !sync; ++i)
+    // Private menus can process queued clicks on the latest state, then resync.
+    if (r->err || r->pos != r->len || !inventory_click(inv, slot, button, mode, creative)) {
+        inv->drag = inv->drag_set = 0;
+        send_inventory(c);
+        return;
+    }
+    bool sync = state != inv->state || !equal_stack(inv->s[INV_CURSOR], cursor);
+    for (int i = 0; i < slots && !sync; ++i)
         sync = !equal_stack(inventory_view(inv, i), predicted[i]);
     if (sync) send_inventory(c);
+    for (int i = 0; i < external; ++i)
+        if (!equal_stack(before[i], inventory_view(inv, i))) {
+            storage_changed(c);
+            break;
+        }
 }
 
-static void show_table(int c) {
+static void show_menu(int c) {
     inventory_t *inv = &s_conn[c].inv;
     wbuf_t *w = pk(S_OPEN_SCREEN);
     wb_varint(w, inv->window);
-    wb_varint(w, MENU_CRAFTING);
-    wb_text(w, "Crafting");
+    bool table = inv->window == WIN_TABLE, chest = inv->window == WIN_CHEST;
+    wb_varint(w, table ? MENU_CRAFTING : chest ? 0 : 14); // generic_9x1 / furnace
+    wb_text(w, table ? "Crafting" : chest ? "Chest" : "Furnace");
     pk_send(c);
     send_inventory(c);
+    if (inv->window == WIN_FURNACE) furnace_sync(c);
 }
 
 static void reopen_table(int c) {
-    show_table(c);
+    show_menu(c);
     system_chat(c, "Make room in your inventory to close the crafting table.");
 }
 
 // Items left in the 2x2 grid appear in the table's grid.
 static void open_table(int c) {
+    if (s_conn[c].inv.window) return;
     inventory_open_table(&s_conn[c].inv);
-    show_table(c);
+    show_menu(c);
 }
 
 // ---------------- player state ----------------
@@ -697,6 +732,7 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
         send_inventory(c);
         return;
     }
+    if (p->inv.window) { send_inventory(c); return; }
     uint16_t target = world_get_block(x, y, z);
     if (storage_open(c,x,y,z,target) || game_use(c,hand,x,y,z)) return;
     if (target == B_CRAFTING_TABLE) { open_table(c); return; }
@@ -1009,7 +1045,7 @@ static void handle_play(int c, int id, rbuf_t *r) {
             ack_block(c, seq);
         } else if (status == 3 || status == 4) {
             stack_t *s = inventory_hand(&p->inv, false);
-            stack_take(s, status == 3 ? s->count : 1);
+            if (s->item != I_LOG) stack_take(s, status == 3 ? s->count : 1);
             send_inventory(c);
         } else if (status == 6) {          // swap the held item with the offhand (F)
             stack_t *s = inventory_hand(&p->inv, false), *o = inventory_hand(&p->inv, true), held = *s;
@@ -1044,8 +1080,12 @@ static void handle_play(int c, int id, rbuf_t *r) {
         int32_t count = rb_varint(r);
         int32_t item = count > 0 ? rb_varint(r) : 0;
         int index = inventory_index(0, slot); // always player-menu numbering
-        if (!p->gamemode || r->err || index < INV_HOTBAR || index > INV_OFFHAND ||
-            count < 0 || count > stack_limit(item)) {
+        bool armor = index >= INV_ARMOR;
+        if (count > 0 && (rb_varint(r) || rb_varint(r))) r->err = true;
+        if (!p->gamemode || r->err || r->pos != r->len || index < INV_HOTBAR ||
+            count < 0 || count > stack_limit(item) || (count && armor &&
+            (count != 1 || ITEM_INFO[item].armor_slot != slot)) ||
+            item == I_LOG || p->inv.s[index].item == I_LOG) {
             send_inventory(c);
         } else {
             p->inv.s[index] = count ? (stack_t){item, count} : (stack_t){0};
