@@ -26,3 +26,47 @@ aspiration. Intermediate solo mortality was 0–1%. Two clean builds reproduced
 the table. The figures describe the training simulator, not a board or client
 playtest. Firmware uses fixed-point geometry, the real edited terrain and
 combat API, staggered decisions and island-specific spawning.
+
+## Firmware verification
+
+The CTest `mobs` target checks the actual engine with test doubles for other
+streams. It compares generated column probes with single-block queries, runs
+exploit and timing cases and exercises eight mixed slots and four connections
+for 20,000 host ticks. The mean on this Windows host was 2.8 microseconds per
+tick with mock combat. Hardware acceptance at 200 MHz requires the integrator
+to time the combined code with real combat rays, overlays and networking.
+
+For an instrumented development build, after login at the default landing,
+call `mob_wave(ENT_DECKHAND,0,c)` repeatedly with a valid connection index
+until `mob_slot(false)==0`, up to 32 tries as in the host test. Use multiple
+survival players after teleport grace expires to engage all eight. This path
+checks terrain, skips unsafe positions and never replaces the pot or Wick.
+No development command is installed. Story can also place guards directly
+through `entity_spawn`. The engine adopts each new ID on the next mob tick.
+
+The requested melee drops use a stick for Deckhand and Caulker, coal for
+Bolter and Stoker. A full inventory loses the drop. Unsupported victims,
+despawns and environmental kills award nothing. The first Deckhand has the
+design's introductory two-block shove. Later shoves use four. The scorer
+uses the island lobes as an edge estimate, swing and damage timestamps as
+proxies for the simulator's counted-hit and immunity features, and one
+80-tick Puff history per current target, reset on a target change.
+
+For the protocol check, use Git Bash with the same compiler environment as
+the PC build and Mineflayer installed in the indicated module directory.
+
+```sh
+source /c/Users/Danny/pico-tools/env.sh
+export PATH=$T/w64devkit/bin:$HOME/.elan/bin:$PATH
+gcc -O2 -DPLATFORM_PC -Iinclude tests/mob_wire_server.c \
+  src/{main,chunk,world,mcbuf,gen_data,persist,edits,deflate,game,inventory,survival,gen_survival,net_sock}.c \
+  -lws2_32 -o build_pc/mob_wire.exe
+root=$PWD
+(
+  cd "$(mktemp -d)" || exit 1
+  "$root/build_pc/mob_wire.exe" 28761 >server.log 2>&1 &
+  pid=$!
+  trap 'kill "$pid"' EXIT
+  NODE_PATH="$TEMP/work/client/node_modules" node "$root/tools/test_mobs.js" 28761
+)
+```

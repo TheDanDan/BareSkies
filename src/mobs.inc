@@ -6,12 +6,15 @@
 enum { M_SEEK, M_TELL, M_RECOVER, M_STUN, M_CHARGE, M_FROZEN, M_GRACE,
        M_PRESSURE, M_OPEN, M_DORMANT, M_HOME, M_VENT };
 enum { M_SHOVE, M_GAFF, M_LUNGE, M_RUSH, M_GORE, M_VOLLEY, M_PUFF };
+// Same wire adapter bits as EF_* in the combat stream.
+enum { M_FIRE=1, M_AGGRO=2, M_ALT=4, M_GLOW=8 };
 typedef struct {
+    int32_t eid;
     int16_t hx,hz, dx,dz, kx,kz; // home, aim (unit FP), impulse per tick
     uint16_t best;
     int8_t target, challenger, script; // script -2 ambient, -1 wave, >=0 chase player
     uint8_t island,phase,hy, state,left,attack,cd[2],immune, hitmask;
-    uint8_t action,age,stall,alone,swap, impulse,first,rem, climb;
+    uint8_t action,age,stall,alone,swap, impulse,first,rem, climb,posted;
     union {
         uint8_t gaff;
         struct { uint8_t seen, watched, pressure; } ck;
@@ -153,6 +156,7 @@ static int mob_step(int s,int dx,int dz,bool charge) {
     mob_t *m=&mob_slots[s];
     int k=e->kind, x=e->x+dx, z=e->z+dz, y=e->y>>8;
     int h=y, floor=y-1;
+    bool checked=false;
     if (k==ENT_STOKER) {
         while (floor>=y-6 && !mob_solid(x>>8,floor,z>>8)) --floor;
         if (floor<y-6) return -1;
@@ -160,6 +164,7 @@ static int mob_step(int s,int dx,int dz,bool charge) {
         h+= (goal>y)-(goal<y);
         if (h>y && !mob_clear(k,x,h,z,2)) h=y;
     } else {
+        checked=true;
         if (!mob_clear(k,x,h,z,2)) {
             if (charge) return 0;
             int limit=k==ENT_CAULKER ? 6 : 1;
@@ -185,9 +190,18 @@ static int mob_step(int s,int dx,int dz,bool charge) {
             }
         }
     }
-    if (!mob_clear(k,x,h,z,2)) return 0;
+    if ((!checked || h!=y) && !mob_clear(k,x,h,z,2)) return 0;
     int sweep=h>y ? h : y;
-    if (dx && dz && (!mob_clear(k,e->x,sweep,z,2) || !mob_clear(k,x,sweep,e->z,2))) return 0;
+    if (dx && dz) {
+        // Only the two trailing corners of the swept box can extend
+        // beyond both endpoint footprints.
+        int r=k==ENT_BOLTER ? 179 : 77;
+        int oldx=(e->x+(dx>0 ? -r : r-1))>>8, oldz=(e->z+(dz>0 ? -r : r-1))>>8;
+        int newx=(x+(dx>0 ? r-1 : -r))>>8, newz=(z+(dz>0 ? r-1 : -r))>>8;
+        if (oldx!=newx && oldz!=newz &&
+            (mob_solid(oldx,sweep,newz) || mob_solid(oldx,sweep+1,newz) ||
+             mob_solid(newx,sweep,oldz) || mob_solid(newx,sweep+1,oldz))) return 0;
+    }
     m->climb=0; e->x=x; e->z=z; e->y=h*FP;
     return 1;
 }
@@ -241,6 +255,10 @@ static bool mob_ray(int s,int c) {
     entity_t *e=&entities[s]; mob_player_t *p=&mob_players[c];
     return combat_los(e->x,e->y+230,e->z,p->x,p->y+230,p->z);
 }
+static bool mob_owner(const mob_t *m,const mob_player_t *p) {
+    // A posted gangway may extend past the generated footprint.
+    return p->eligible && (p->island==m->island || (m->posted && p->island<0));
+}
 static void mob_damage(int s,int c,int dx,int dz,int kb) {
     mob_t *m=&mob_slots[s];
     if (m->attack!=M_VOLLEY && (m->hitmask & (1<<c))) return;
@@ -275,7 +293,7 @@ static void mob_projectiles(void) {
             if (mob_len(x-b->ox,z-b->oz)<4*FP) continue;
             for (int c=0;c<MAX_CONNS;c++) {
                 mob_player_t *p=&mob_players[c];
-                if (!p->eligible || p->island!=mob_slots[s].island ||
+                if (!mob_owner(&mob_slots[s],p) ||
                     mob_abs(y-p->y-230)>=FP || mob_len(p->x-x,p->z-z)>=154 ||
                     !combat_los(x,y,z,p->x,p->y+230,p->z)) continue;
                 mob_damage(s,c,b->vx,b->vz,1);
@@ -291,7 +309,7 @@ static void mob_begin(int s,int attack) {
     m->state=M_TELL; m->left=mob_move[attack].wind;
     m->attack=attack; m->hitmask=m->stall=0;
     mob_aim(s,p->x-e->x,p->z-e->z);
-    e->flags=attack==M_VOLLEY ? 1 : 0x40; // burning or outlined
+    e->flags=(e->flags&M_ALT) | M_AGGRO | (attack==M_VOLLEY ? M_FIRE : M_GLOW);
     mob_sound(s,mob_move[attack].sound);
 }
 static void mob_cooldown(int s) {
@@ -299,7 +317,7 @@ static void mob_cooldown(int s) {
     m->cd[mob_move[m->attack].slot]=mob_move[m->attack].cd;
     if (m->attack==M_GAFF) m->gaff=0;
     if (m->attack==M_PUFF) memset(&m->st,0,sizeof m->st);
-    entities[s].flags=0;
+    entities[s].flags&=M_ALT;
     m->age=0;
 }
 static void mob_resolve(int s) {
@@ -340,7 +358,7 @@ static void mob_charge(int s) {
     mob_t *m=&mob_slots[s]; entity_t *e=&entities[s];
     for (int c=0;c<MAX_CONNS;c++) {
         mob_player_t *p=&mob_players[c];
-        if (!p->eligible || p->island!=m->island || mob_abs(p->y-e->y)>=384) continue;
+        if (!mob_owner(m,p) || mob_abs(p->y-e->y)>=384) continue;
         int x=p->x-e->x,z=p->z-e->z;
         int a=(x*m->dx+z*m->dz)/FP;
         if (a>=-128 && a<=416 && mob_abs(z*m->dx-x*m->dz)<FP*FP && mob_ray(s,c)) {
@@ -372,6 +390,7 @@ static bool mob_hit(int s,int c,int damage) {
             for (int i=0;i<2 && !mob_solid(e->x>>8,y-1,e->z>>8);++i) --y;
         if (mob_solid(e->x>>8,y-1,e->z>>8) &&
             !inventory_add(&p->inv,(stack_t){mob_type[e->kind].loot,1})) send_inventory(c);
+        e->hp=0;
         mob_remove(s);
         return true;
     }
@@ -392,7 +411,7 @@ static bool mob_hit(int s,int c,int damage) {
 
 // Network conversion happens only at the boundary. A reused connection or
 // new teleport id starts its own protection period, including auto-respawn.
-static void mob_snapshot(void) {
+static void mob_snapshot(bool advance) {
     for (int c=0;c<MAX_CONNS;c++) {
         conn_t *p=&s_conn[c]; mob_player_t *v=&mob_players[c];
         if (!p->used || p->closing || !p->in_world || fabs(p->x)>WORLD_LIMIT ||
@@ -401,14 +420,14 @@ static void mob_snapshot(void) {
         }
         if (p->eid!=v->eid || p->tp_id!=v->tp) {
             v->eid=p->eid; v->tp=p->tp_id; v->grace=60;
-        } else if (v->grace) --v->grace;
+        } else if (advance && v->grace) --v->grace;
         v->x=(int)(p->x*FP); v->y=(int)(p->y*FP); v->z=(int)(p->z*FP);
         v->yaw=angle_byte(p->yaw); v->pitch=angle_byte(p->pitch);
         v->island=-1;
         if (mob_abs(v->x)<=(WORLD_RADIUS+32)*FP && mob_abs(v->z)<=(WORLD_RADIUS+32)*FP &&
             (unsigned)v->y<WORLD_HEIGHT*FP)
             v->island=mob_column(v->x>>8,v->y>>8,v->z>>8)->id;
-        v->eligible=v->island>=0 && !v->grace && !p->gamemode && !p->awaiting_tp &&
+        v->eligible=!v->grace && !p->gamemode && !p->awaiting_tp &&
                     p->life.health && !story_trial(c) && !wick_active(c);
     }
 }
@@ -425,7 +444,7 @@ static bool mob_target(int s) {
         if (!s_conn[c].in_world) continue;
         int d=mob_len(p->x-e->x,p->z-e->z);
         if (d<=48*FP) near=1;
-        if (!p->eligible || p->island!=m->island || (m->script>=0 && m->script!=c)) continue;
+        if (!mob_owner(m,p) || (m->script>=0 && m->script!=c)) continue;
         if (d>(m->script>=0 ? 48 : mob_type[e->kind].range)*FP ||
             mob_abs(p->y-e->y)>24*FP) continue;
         if (c!=m->target && mob_hunters(c)>=3) continue;
@@ -563,12 +582,36 @@ static void mob_walk(int s,int d,int act) {
     mob_steer(s,x,z,0);
 }
 
+// The story stream posts guards at exact tunnel and gangway coordinates via
+// entity_spawn. Adopt each fresh identity once, including after slot reuse.
+static void mob_adopt(int s) {
+    entity_t *e=&entities[s];
+    int x=e->x>>8,y=e->y>>8,z=e->z>>8;
+    int island=mob_column(x,y,z)->id;
+    if (island<0) {
+        int best=INT32_MAX;
+        for (int i=0;i<g_world.island_count;i++) {
+            island_t *a=&g_world.islands[i];
+            int d=mob_len(a->x-x,a->z-z);
+            if (d<best) { best=d; island=i; }
+        }
+    }
+    for (int i=0;i<5;i++) if (mob_bolts[i].owner==s) mob_bolts[i].life=0;
+    mob_slots[s]=(mob_t){.eid=e->eid,.hx=x,.hy=y,.hz=z,.script=-1,.target=-1,
+        .island=island,.phase=g_world.phase[island],.posted=8|g_game.story.boilers,
+        .best=UINT16_MAX,.action=MOB_MA_APPROACH};
+    e->hp=e->max_hp=mob_type[e->kind].hp;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 static void mob_update(int s) {
     entity_t *e=&entities[s]; mob_t *m=&mob_slots[s];
     if (!e->kind) return;
-    if (m->phase!=g_world.phase[m->island] || (m->script!=-2 &&
-        ((e->kind==ENT_STOKER && (g_game.story.boilers&1)) ||
-         (e->kind==ENT_BOLTER && (g_game.story.boilers&4))))) { mob_remove(s); return; }
+    if (m->eid!=e->eid) mob_adopt(s);
+    if (m->phase!=g_world.phase[m->island] ||
+        (m->posted && m->posted!=(8|g_game.story.boilers))) { mob_remove(s); return; }
     if (!mob_target(s)) return;
     if (m->age<255) ++m->age;
     if (m->immune) --m->immune;
@@ -648,6 +691,7 @@ static void mob_update(int s) {
     if (e->kind==ENT_CAULKER) {
         m->ck.pressure=0;
         if (m->ck.seen) {
+            e->flags=0;
             m->state=M_FROZEN;
             if (d>6*FP) m->ck.watched=0;
             else if (++m->ck.watched>=160) {
@@ -662,6 +706,7 @@ static void mob_update(int s) {
         }
         if (m->state==M_GRACE && --m->left) return;
         m->state=M_SEEK;
+        e->flags=M_AGGRO;
         if (!((s_tick+s)%8)) mob_sound(s,382);
     }
     if (m->best==UINT16_MAX || r+FP<=m->best) { m->best=r; m->stall=0; }
@@ -696,6 +741,8 @@ static void mob_spawn(int s,int kind,int island,int x,int y,int z,int script) {
     }
     if (kind==ENT_STOKER && mob_clear(kind,x*FP+128,y+2,z*FP+128,2)) y+=2;
     entity_spawn(s,kind,x*FP+128,y*FP,z*FP+128,mob_type[kind].hp);
+    m->eid=entities[s].eid;
+    if (kind==ENT_DECKHAND && m->phase) entities[s].flags=M_ALT;
 }
 static int mob_roll(int island,int depth) {
     int day=(s_world_age+s_time_offset)%24000;
@@ -763,8 +810,14 @@ static void mob_attempt(int kind,int island,int c) {
 static void mob_wave(int kind,int island,int target) {
     if (kind<ENT_DECKHAND || kind>ENT_STOKER || (unsigned)island>=g_world.island_count ||
         target< -1 || target>=MAX_CONNS) return;
-    mob_snapshot();
-    mob_attempt(kind,island,target);
+    mob_snapshot(false);
+    int count=1;
+    if (kind==ENT_DECKHAND && target<0) {
+        int online=0;
+        for (int c=0;c<MAX_CONNS;c++) online+=s_conn[c].in_world;
+        count=online>1 ? 3 : 2;
+    }
+    while (count--) mob_attempt(kind,island,target);
 }
 static void mobs_init(void) {
     memset(mob_slots,0,sizeof mob_slots);
@@ -780,12 +833,12 @@ static void mobs_tick(void) {
         mob_phases=phases;
         memset(mob_cache,0,sizeof mob_cache);
     }
-    mob_snapshot();
+    mob_snapshot(true);
     for (int s=1;s<=8;s++) mob_update(s);
     mob_projectiles();
     unsigned player=0;
     for (int c=0;c<MAX_CONNS;c++) if (s_conn[c].in_world) {
-        if (s_tick%40==10*player++ && mob_players[c].eligible && mob_hunters(c)<3)
+        if (s_tick%40==10*player++ && mob_players[c].eligible && mob_players[c].island>=0 && mob_hunters(c)<3)
             mob_attempt(0,mob_players[c].island,c);
     }
 }
