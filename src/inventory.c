@@ -1,6 +1,6 @@
 // Inventory clicks and crafting. Click handling follows vanilla 1.21.8
 // AbstractContainerMenu.doClick, InventoryMenu and CraftingMenu, with the main
-// inventory locked: they behave like slots holding an immovable item.
+// inventory locked. Those slots behave as if holding an immovable item.
 #include <stddef.h>
 #include <string.h>
 #include "game.h"
@@ -72,12 +72,12 @@ static void swap(stack_t *a, stack_t *b) {
     *b = tmp;
 }
 
-static int grid_cells(const inventory_t *inv, stack_t **cells) {
+static int grid_cells(inventory_t *inv, stack_t **cells) {
     if (inv->window == WIN_TABLE) {
-        for (int i = 0; i < 9; ++i) cells[i] = (stack_t *)&inv->s[INV_GRID + i];
+        for (int i = 0; i < 9; ++i) cells[i] = &inv->s[INV_GRID + i];
         return 9;
     }
-    for (int i = 0; i < 4; ++i) cells[i] = (stack_t *)&inv->s[INV_GRID + personal[i]];
+    for (int i = 0; i < 4; ++i) cells[i] = &inv->s[INV_GRID + personal[i]];
     return 4;
 }
 
@@ -315,7 +315,7 @@ static void drag(inventory_t *inv, int slot, int button, bool creative) {
         if (n == 1) {
             int i = 0;
             while (!(set >> i & 1)) ++i;
-            if (type < 2) pickup(inv, i, type);
+            if (type < 2 && drag_target(inv, i)) pickup(inv, i, type);
             return;
         }
         int limit = stack_limit(c->item), each = type == 0 ? c->count / (n ? n : 1) : type == 1 ? 1 : limit;

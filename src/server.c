@@ -116,6 +116,7 @@ typedef struct {
     uint8_t food;
     uint32_t swung_at, active_at, damaged_at;
     inventory_t inv;
+    station_t table; // the physical crafting table, while its menu is open
     struct {
         int32_t x, y, z;
         uint32_t start;
@@ -379,8 +380,8 @@ static bool equal_stack(stack_t a, stack_t b) {
     return a.item == b.item && a.count == b.count;
 }
 
-static bool storage_valid(int c);
-static void storage_changed(int c);
+static bool storage_valid(int c, int slot);
+static void storage_changed(int c, int old_input);
 
 static void container_click(int c, rbuf_t *r) {
     inventory_t *inv = &s_conn[c].inv;
@@ -390,7 +391,7 @@ static void container_click(int c, rbuf_t *r) {
     int n = rb_varint(r);
     int slots = inventory_slots(inv->window);
     bool shared = inv->window >= WIN_CHEST;
-    if (shared && !storage_valid(c)) return;
+    if (inv->window && !storage_valid(c, slot)) return;
     if (window != inv->window || n < 0 || n > slots || state < 0 || state > 32767 ||
         (shared && state != inv->state)) {
         // A peer may have replaced the stack under a queued Q or swap.
@@ -406,7 +407,7 @@ static void container_click(int c, rbuf_t *r) {
     for (int i = 0; i < external; ++i) before[i] = predicted[i];
     for (int i = 0; i < n && !r->err; ++i) {
         int index = rb_u16(r);
-        if (index >= slots) { send_inventory(c); return; }
+        if (index >= slots) { r->err = true; break; }
         predicted[index] = read_prediction(r);
     }
     stack_t cursor = read_prediction(r);
@@ -422,7 +423,7 @@ static void container_click(int c, rbuf_t *r) {
     if (sync) send_inventory(c);
     for (int i = 0; i < external; ++i)
         if (!equal_stack(before[i], inventory_view(inv, i))) {
-            storage_changed(c);
+            storage_changed(c, before[0].item);
             break;
         }
 }
@@ -735,7 +736,11 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
     if (p->inv.window) { send_inventory(c); return; }
     uint16_t target = world_get_block(x, y, z);
     if (storage_open(c,x,y,z,target) || game_use(c,hand,x,y,z)) return;
-    if (target == B_CRAFTING_TABLE) { open_table(c); return; }
+    if (target == B_CRAFTING_TABLE) {
+        p->table = (station_t){x, z, y, 1};
+        open_table(c);
+        return;
+    }
     if (!replaceable(target)) {
         x += off[face][0]; y += off[face][1]; z += off[face][2];
     }
@@ -1028,7 +1033,8 @@ static void handle_play(int c, int id, rbuf_t *r) {
     }
     case C_CONTAINER_CLICK: container_click(c, r); break;
     case C_CONTAINER_CLOSE:
-        if (rb_varint(r) == p->inv.window && !r->err && !inventory_close(&p->inv)) {
+        if (rb_varint(r) == p->inv.window && !r->err && r->pos == r->len && !inventory_close(&p->inv)) {
+            p->inv.drag = p->inv.drag_set = 0;
             reopen_table(c);
             break;
         }

@@ -1,4 +1,4 @@
-// Only station indices live on connections. Server callbacks are serialized,
+// Shared menus hold only station indices. Server callbacks are serialized,
 // so a click edits the current world stacks once, then publishes to peers.
 static station_t *storage_pos(int window, int i) {
     return window == WIN_CHEST ? &g_game.chests[i].pos : &g_game.furnaces[i].pos;
@@ -19,23 +19,41 @@ static bool storage_busy(int window, int i) {
     return false;
 }
 
-static void storage_changed(int c) {
+static void storage_changed(int c, int old_input) {
     inventory_t *inv = &s_conn[c].inv;
+    // Replacing the input between smelting ticks must not transfer progress.
+    bool reset = false;
+    if (inv->window == WIN_FURNACE) {
+        furnace_t *f = &g_game.furnaces[inv->station];
+        if (f->slots[0].item != old_input && f->cook) {
+            f->cook = 0;
+            reset = true;
+        }
+    }
     persist_mark_dirty();
-    for (int k = 0; k < MAX_CONNS; ++k)
-        if (k != c && storage_viewing(k, inv->window, inv->station)) send_inventory(k);
+    for (int k = 0; k < MAX_CONNS; ++k) {
+        if (!storage_viewing(k, inv->window, inv->station)) continue;
+        if (k != c) send_inventory(k);
+        if (reset) furnace_sync(k);
+    }
 }
 
 // Check on clicks too, before the next tick can run after movement.
-static bool storage_valid(int c) {
+static bool storage_valid(int c, int slot) {
     conn_t *p = &s_conn[c];
     int window = p->inv.window;
-    station_t *pos = storage_pos(window, p->inv.station);
+    bool table = window == WIN_TABLE;
+    station_t *pos = table ? &p->table : storage_pos(window, p->inv.station);
+    int block = table ? B_CRAFTING_TABLE : window == WIN_CHEST ? B_CHEST : B_FURNACE;
     if (pos->used && in_reach(p, pos->x, pos->y, pos->z) &&
-        world_get_block(pos->x, pos->y, pos->z) == (window == WIN_CHEST ? B_CHEST : B_FURNACE))
-        return true;
-    // At most the four personal grid cells and cursor need returning.
-    inventory_close(&p->inv);
+        world_get_block(pos->x, pos->y, pos->z) == block) return true;
+    // An overfull table may need rearranging before close. Leave the grid
+    // accessible but refuse the result once the table is gone or out of reach.
+    if (!inventory_close(&p->inv)) {
+        if (slot != 0) return true;
+        send_inventory(c);
+        return false;
+    }
     wb_varint(pk(S_CLOSE_CONTAINER), window);
     pk_send(c);
     send_inventory(c);
@@ -44,7 +62,7 @@ static bool storage_valid(int c) {
 
 static void storage_tick(void) {
     for (int c = 0; c < MAX_CONNS; ++c)
-        if (s_conn[c].in_world && s_conn[c].inv.window >= WIN_CHEST) storage_valid(c);
+        if (s_conn[c].in_world && s_conn[c].inv.window) storage_valid(c, -1);
 }
 
 static bool storage_matches(const station_t *p, int x, int y, int z) {

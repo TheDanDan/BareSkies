@@ -161,6 +161,10 @@ static void inventory_packets(void) {
     CHECK(!f->slots[1].count && !f->slots[2].count);
     click(3, 30, 0, 1, false);
     CHECK(f->slots[0].count == 3 && !v->s[INV_HOTBAR].count);
+    f->cook = 100;
+    click(3, 0, 0, 2, false);
+    CHECK(!f->cook && v->s[INV_HOTBAR].count == 3);
+    click(3, 0, 0, 2, false);
     f->slots[2] = (stack_t){I_IRON_INGOT, 5};
     click(3, 2, 1, 0, false);
     CHECK(mirror.cursor.count == 3 && f->slots[2].count == 2);
@@ -172,6 +176,14 @@ static void inventory_packets(void) {
     click(3, 0, 0, 1, false);
     CHECK(!v->window && mirror_matches() && f->slots[0].count == 3);
     CHECK(storage_blocked(3,200,0));
+    s_conn[0].x -= 20;
+    *v = (inventory_t){0};
+    inventory_use(0, 1);
+    v->s[INV_GRID] = (stack_t){I_BIRCH_LOG, 1};
+    inventory_update_result(v);
+    CHECK(world_set_block(1,200,0,B_AIR));
+    click(1, 0, 0, 1, false);
+    CHECK(!v->window && v->s[INV_HOTBAR].item == I_BIRCH_LOG && !v->s[INV_RESULT].count);
     memset(seen, 0, sizeof seen);
     edits_clear();
     puts("Inventory packets: all seven modes, four menus, shared viewers and mining passed");

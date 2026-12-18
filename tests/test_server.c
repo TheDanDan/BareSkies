@@ -200,6 +200,14 @@ static void admission(void) {
     for (int i = 1; i <= 4; ++i) server_on_close(i);
 }
 
+static void fixture_table(void) {
+    conn_t *p = &s_conn[0];
+    int x = (int)p->x + 1, y = (int)p->y, z = (int)p->z;
+    CHECK(world_set_block(x, y, z, B_CRAFTING_TABLE));
+    use_block(0, 0, 1, x, y, z);
+    CHECK(p->inv.window == WIN_TABLE);
+}
+
 static void play(void) {
     conn_t *p = s_conn;
     begin(0, C_CHAT);
@@ -246,7 +254,7 @@ static void play(void) {
     hurt(0, 1, HURT_GENERIC);
     CHECK(p->life.health == 14 && damage_id == DAMAGE_GENERIC);
 
-    open_table(0);
+    fixture_table();
     inventory_t *inv = &p->inv;
     inv->s[INV_GRID] = (stack_t){I_OAK_LOG, 2};
     inventory_update_result(inv);
@@ -328,7 +336,7 @@ static void play(void) {
     inv->s[INV_CURSOR] = (stack_t){I_APPLE, 1};
     packet(0, C_CONTAINER_CLOSE, 1);
     CHECK(!inv->window && !inv->s[INV_GRID].count && inv->s[INV_HOTBAR].item == I_APPLE && mirror_matches());
-    open_table(0);
+    fixture_table();
     // Disconnect with part of an inventory click still buffered.
     const uint8_t partial[] = {10, 0, C_CONTAINER_CLICK, 1};
     server_on_data(0, partial, sizeof partial);
@@ -397,7 +405,7 @@ static void replay(const char *path, bool fresh_state) {
     memset(inv->s, 0, sizeof inv->s);
     inv->window = 0;
     inv->s[INV_HOTBAR] = (stack_t){I_BIRCH_LOG, 2}; // as in the capture
-    open_table(0);
+    fixture_table();
     CHECK(mirror_matches());
     int value = wood_value(inv), clicks = 0, resyncs = 0, modes[7] = {0};
     char line[256];
