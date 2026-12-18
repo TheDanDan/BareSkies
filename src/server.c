@@ -111,7 +111,7 @@ typedef struct {
     int32_t  tp_id;
     bool     awaiting_tp;
 
-    bool sneaking;
+    bool sneaking, light;
     uint8_t food;
     uint32_t swung_at, active_at, damaged_at;
     inventory_t inv;
@@ -313,6 +313,7 @@ static void send_spawn_entity(int to, const conn_t *o) {
 
 static void teleport(int c, double x, double y, double z, float yaw, float pitch) {
     conn_t *p = &s_conn[c];
+    travel_leave(c); // invalidate sky return and scripted arrivals across teleports
     p->dig.state = 0;
     p->life.peak = y;
     p->life.grounded = true;
@@ -435,7 +436,7 @@ static void send_attributes(int c) {
     wb_varint(w, 3);
     for (int i = 0; i < 3; ++i) {
         wb_varint(w, attrs[i].id);
-        wb_f64(w, attrs[i].v);
+        wb_f64(w, i == 1 && s_conn[c].light ? 0.012 : attrs[i].v);
         wb_varint(w, 0);                // no modifiers
     }
     pk_send(c);
@@ -1060,8 +1061,10 @@ static void handle_play(int c, int id, rbuf_t *r) {
     }
     case 0x40: {
         int hand = rb_varint(r), seq = rb_varint(r);
-        rb_f32(r); rb_f32(r);
-        if (!r->err && r->pos == r->len && (unsigned)hand < 2) {
+        float yaw = rb_f32(r), pitch = rb_f32(r);
+        if (!r->err && r->pos == r->len && (unsigned)hand < 2 &&
+            fabsf(yaw) <= 10000000 && fabsf(pitch) <= 90 && !p->awaiting_tp) {
+            p->yaw = yaw; p->pitch = pitch;
             game_use(c,hand,0,-1,0);
             ack_block(c,seq);
         }

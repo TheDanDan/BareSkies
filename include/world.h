@@ -71,6 +71,8 @@ void world_init_fallback(uint32_t seed); // exercise the recovery layout in host
 bool world_set_block(int32_t x, int32_t y, int32_t z, uint16_t state);
 // Current block state at a position (generation + edits). Moderately expensive.
 uint16_t world_get_block(int32_t x, int32_t y, int32_t z);
+// Natural surface, before decoration and edits. -1 means open sky.
+int world_surface_y(int x, int z);
 
 // ---- chunk generation ----
 #define CG_MAX_TREES   17
