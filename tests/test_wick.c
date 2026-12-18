@@ -122,6 +122,10 @@ static void exploits(void) {
         CHECK(s_conn[0].life.health==(i==0?17:i==1?11:20) || (i==2 && !s_conn[0].life.health));
     }
     CHECK(!wick_active(0));
+    setup(1,1);
+    s_conn[0].awaiting_tp=true;
+    for (int i=0;i<200;i++) { s_tick++; wick_tick(); }
+    CHECK(!wick_active(0) && !entities[0].kind);
 }
 static void moves(void) {
     setup(1,2);
@@ -166,6 +170,37 @@ static void moves(void) {
     s_conn[0].y=230; wk.p[0].perch=WK_PERCH_T-1; wk.time=5;
     advance(1);
     CHECK(wk.act==W_RAM);
+    advance(21);
+    CHECK(s_conn[0].y==224 && s_conn[0].life.health<=17);
+    for (int jump=0;jump<2;jump++) {
+        setup(1,2);
+        wk_start(W_PIN,0,false);
+        s_conn[0].x=wk.cx+2; s_conn[0].z=wk.cz+2; s_conn[0].y+=jump;
+        advance(WK_PIN_TELL+WK_PIN_BEAT);
+        CHECK(s_conn[0].life.health==20-(jump?0:WK_PIN_DMG));
+    }
+}
+// Exercise normal action selection and all projectiles with four recipients.
+// Refresh HP only in this timed stress fixture. No flash commits or chunk work.
+static void soak(void) {
+    unsigned seen=0;
+    setup(4,3);
+    uint32_t start=net_micros();
+    for (int t=0;t<20000;t++) {
+        for (int i=0;i<4;i++) {
+            conn_t *p=&s_conn[i];
+            int r=1+((t/150+i*3)%12);
+            p->x=wk.cx+wk_pad[i][0]*r/12;
+            p->z=wk.cz+wk_pad[i][1]*r/12;
+            p->life.health=20;
+            p->active_at=s_tick;
+        }
+        advance(1);
+        CHECK(wk.live==15 && wk_sq(wk.x,wk.z)<=196*FP*FP);
+        if (wk.state==W_TELL) seen|=1u<<wk.act;
+    }
+    printf("Four players, 20000 host ticks in %u us\n",(unsigned)(net_micros()-start));
+    CHECK(seen==255);
 }
 static void bells(void) {
     CHECK(wk.state==W_SONG && !wick_hit(0,1));
@@ -232,7 +267,7 @@ static void fixture(int port) {
 }
 int main(int argc,char **argv) {
     if (argc==2) { fixture(atoi(argv[1])); return 0; }
-    geometry(); exploits(); moves(); solo();
+    geometry(); exploits(); moves(); solo(); soak();
     printf("Wick arena, exploits, moves and solo passed. %zu B\n",sizeof wk);
     return 0;
 }

@@ -4,23 +4,18 @@
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
 #endif
-#if __has_include("mob_tune.h")
-#include "mob_tune.h"
-#endif
-#ifndef WK_GUST_TELL
-#include "wick_defaults.h"
-#endif
-#if __has_include("ai_weights.h")
-#include "ai_weights.h"
-_Static_assert(sizeof wick_w == 8*8, "Wick needs the v3 eight-action export");
-#define WK_WEIGHTS wick_w
-#define WK_GLIDE_W wick_glide_w
+#if __has_include("wick_trained.h")
+#include "wick_trained.h"
 #else
+#include "wick_defaults.h"
 static const int8_t WK_WEIGHTS[8][8] = {
     {6,2,0,-8,2,0,-4,0}, {-6,2,3,0,2,0,0,4}, {4,0,0,-8,2,0,-8,0}, {-2,3,2,0,2,0,0,3},
     {3,4,0,-4,2,2,0,2}, {0,0,2,-8,2,0,0,3}, {-4,2,3,0,2,0,0,4}, {-4,0,3,0,2,0,0,3}
 };
 static const int8_t WK_GLIDE_W[8] = {0,0,0,0,0,-1,0,0};
+#endif
+#ifndef WK_GUST_BAG
+#define WK_GUST_BAG 2
 #endif
 
 enum { W_FLOOR=224, W_HOVER=(int)(WK_HOVER*FP), W_SHOTS=5 };
@@ -28,7 +23,7 @@ enum { W_GUST, W_SHOVE, W_LINE, W_RING, W_RAM, W_PULL, W_SKY, W_PIN };
 enum { W_EMPTY, W_JOIN, W_CHANGE, W_IDLE, W_TELL, W_CAST, W_REST, W_SONG, W_ROLL, W_FALL, W_LIFT, W_WAIT };
 typedef struct {
     int16_t x,y,z,vx,vz, lx,lz, ux,uz;
-    uint8_t hug, perch, shield, retreat, hook;
+    uint8_t hug, perch, shield, retreat, hook, wind, waiting;
 } wick_player_t;
 typedef struct {
     int16_t x,y,z,vx,vy,vz;
@@ -40,7 +35,7 @@ static struct {
     uint16_t time, join, wave;
     int x,z, gx,gz, dx,dz, cx,cz;
     uint32_t rng, last_ring, used[8];
-    uint8_t bag[8], dmg[100];
+    uint8_t bag[8], dmg[100], next_shot;
     wick_player_t p[MAX_CONNS];
     wick_charge_t shots[W_SHOTS];
     struct { char name[17]; uint8_t soups; uint32_t ate; } crew[MAX_PLAYERS];
@@ -176,7 +171,7 @@ static bool wick_void(int c) {
     if (!wick_active(c)) return false;
     static const uint8_t loss[]={2,WK_SHOVE_DMG,WK_LINE_DMG,WK_RING_DMG,WK_RAM_DMG,WK_SHOVE_DMG,WK_SKY_DMG,WK_PIN_DMG};
     if (wk.phase!=4) {
-        if (wk_pending() && !(wk.struck>>c&1)) {
+        if ((wk_pending() || wk.wave) && !(wk.struck>>c&1)) {
             wk.struck|=1<<c;
             if (combat_damage(c,(damage_t){0,loss[wk.act],0,0,0,true})) return true;
         }
@@ -263,7 +258,7 @@ static void wk_start(int a,int c,bool chain) {
     int t=chain?WK_SHOVE_CHAIN:tell[a];
     wk.state=W_TELL; wk.act=a; wk.time=wk.phase==3?(t*WK_P3_TELL+50)/100:t;
     wk.repeats=c==wk.target ? wk_min(2,wk.repeats+1) : 1;
-    wk.target=c; wk.struck=wk.lines=0; wk.used[a]=s_tick;
+    wk.next_shot=wk.target=c; wk.struck=wk.lines=0; wk.used[a]=s_tick;
     if (!chain && wk.bag[a]) wk.bag[a]--;
     for (int j=0;j<MAX_CONNS;j++) if (wk_ready(j)) {
         wick_player_t *p=&wk.p[j];
@@ -294,7 +289,7 @@ static void wk_pick(void) {
     for (int pass=0;pass<2 && act<0;pass++) {
         if (pass) {
             memset(wk.bag,1,wk.phase==1?5:8);
-            wk.bag[W_GUST]=2;
+            wk.bag[W_GUST]=WK_GUST_BAG;
         }
         for (int c=0;c<MAX_CONNS;c++) if (active>>c&1) {
             wick_player_t *p=&wk.p[c];
@@ -322,7 +317,7 @@ static void wk_hurt(int c,int hp,int x,int z,int push) {
 }
 static void wk_fire(int idx) {
     static const int8_t fan[]={0,56,-56,32,-32};
-    int c=wk.target;
+    int c=wk.next_shot;
     for (int i=0;i<MAX_CONNS && !wk_ready(c);i++) c=(c+1)%MAX_CONNS;
     if (!wk_ready(c)) return;
     wk_aim(&wk.p[c]);
@@ -331,7 +326,7 @@ static void wk_fire(int idx) {
     *s=(wick_charge_t){wk.x,W_HOVER+358,wk.z,(wk.dx*m-wk.dz*f)/128,0,
         (wk.dz*m+wk.dx*f)/128,WK_GUST_LIFE,c};
     for (int i=0;i<MAX_CONNS;i++) { c=(c+1)%MAX_CONNS; if (wk_ready(c)) break; }
-    wk.target=c;
+    wk.next_shot=c;
 }
 static void wk_charges(void) {
     for (int i=0;i<W_SHOTS;i++) {
@@ -343,7 +338,7 @@ static void wk_charges(void) {
             if (!d) d=1;
             int u=s->vx,v=s->vz, h=wk_len(u,v), cross=u*z-v*x;
             int turn=wk.phase==3?(int)(WK_GUST_TURN3*FP+.5f):(int)(WK_GUST_TURN*FP+.5f);
-            int speed=wk.phase==3?(int)(WK_GUST_SPEED*FP*1.15f):(int)(WK_GUST_SPEED*FP);
+            int speed=(int)(WK_GUST_SPEED*FP);
             int vy=(p->y+230-s->y)*h/d;
             s->vy=vy<-90?-90:wk_min(90,vy);
             int flat=speed-s->vy*s->vy/(2*speed);
@@ -362,7 +357,12 @@ static void wk_charges(void) {
             for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
                 p=&wk.p[c];
                 if (wk_abs(s->y-p->y-230)<282 && wk_sq(s->x-p->x,s->z-p->z)<(int)((WK_GUST_HIT+.3f)*FP)*(int)((WK_GUST_HIT+.3f)*FP)) {
-                    wk_hurt(c,WK_GUST_DMG,s->vx,s->vz,128);
+                    if (!p->wind) {
+#ifdef WK_GUST_IFRAMES
+                        p->wind=WK_GUST_IFRAMES;
+#endif
+                        wk_hurt(c,WK_GUST_DMG,s->vx,s->vz,128);
+                    }
                     s->life=0; break;
                 }
             }
@@ -397,7 +397,18 @@ static void wk_cast(void) {
         return;
     }
     if (a==W_PIN) {
-        if ((t+1)%beat) return;
+        // Four arms turn a quarter revolution per beat, starting 45 degrees
+        // off aim. At impact the same two diagonals are dangerous each time.
+        int k=(t+1)%beat;
+        if (!(k&1)) {
+            int u=wk.dx-wk.dz, v=wk.dx+wk.dz;
+            int x=2*(u*(beat-k)-v*k)/beat, z=2*(v*(beat-k)+u*k)/beat;
+            for (int j=0;j<4;j++) {
+                wk_spark(wk.x+x,96,wk.z+z,24);
+                int old=x; x=-z; z=old;
+            }
+        }
+        if (k) return;
         wk.struck=0;
         wk_sound(wk.cx,225,wk.cz,1054,32);
     }
@@ -505,7 +516,6 @@ static void wk_fight(void) {
             (p->perch>=WK_PERCH_T || p->hug>=(wk.phase==3?WK_HUG_T*7/10:WK_HUG_T))) {
             wk.forced=1;
             wk_start(p->perch>=WK_PERCH_T?W_RAM:W_SHOVE,c,false);
-            p->perch=0;
         }
     }
 }
@@ -576,7 +586,7 @@ static void wk_song(void) {
     } else {
         for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
             wk.x=wk.p[c].x; wk.z=wk.p[c].z; e->y=225*FP;
-            if (s_conn[c].swung_at==s_tick) wk_finish(c);
+            if (s_tick-s_conn[c].swung_at<=1) wk_finish(c);
             break;
         }
     }
@@ -616,9 +626,11 @@ static bool wick_use(int c,int item,int x,int y,int z) {
         return true;
     }
     if (wk.state!=W_SONG || y!=226 || x!=wk.cx+wk_bx(wk.lit) || z!=wk.cz+wk_bz(wk.lit)) return false;
-    int u=wk.p[c].x,v=wk.p[c].z;
+    // Use the live packet position. The player might have moved since the
+    // last AI tick. The server already checked block reach before this hook.
+    int u=(int)(p->x*FP)-wk.cx*FP,v=(int)(p->z*FP)-wk.cz*FP;
     int dx=(x-wk.cx)*FP+128,dz=(z-wk.cz)*FP+128;
-    if (wk.last_ring!=s_tick && wk_sq(dx-u,dz-v)<=9*FP*FP && !wk.p[c].y && wk_clear(u,v,dx,dz)) {
+    if (wk.last_ring!=s_tick && p->y==W_FLOOR && wk_sq(dx-u,dz-v)<=9*FP*FP && wk_clear(u,v,dx,dz)) {
         wk.last_ring=s_tick;
         wk_sound(x,y,z,156,22+4*wk.rings);
         wk.rings++;
@@ -672,6 +684,7 @@ static void wk_checkpoint(void) {
     if (!--wk.time) {
         if (wk.phase==4) {
             wk.state=W_SONG; wk_question();
+            system_chat(-1,"Ring the bell with the sparks.");
             entities[0].y=225*FP;
         } else { wk.state=W_IDLE; wk.time=1; }
     }
@@ -695,7 +708,14 @@ static void wk_roster(void) {
     for (int c=0;c<MAX_CONNS;c++) {
         conn_t *p=&s_conn[c];
         if (!p->in_world || p->gamemode || !p->life.health) { wick_leave(c); continue; }
-        if (p->awaiting_tp) continue;
+        // A client withholding teleport confirmation must not hold the
+        // attempt open indefinitely, immune to every attack.
+        wick_player_t *a=&wk.p[c];
+        if (p->awaiting_tp) {
+            if (wick_active(c) && ++a->waiting>=200) wick_leave(c);
+            continue;
+        }
+        a->waiting=0;
         if (fabs(p->x-wk.cx)>21 || fabs(p->z-wk.cz)>60 || p->y<184 || p->y>240) {
             if (wick_active(c)) wick_void(c);
             continue;
@@ -710,10 +730,12 @@ static void wk_roster(void) {
             wk.live|=1<<c;
             system_chat(c,"No building. Falls hurt. Death sits out a phase. Sneak on north amethyst 3s to retreat.");
         }
-        wick_player_t *a=&wk.p[c];
         if (a->shield) a->shield--;
         if (a->hook) a->hook--;
-        if (y<0 || y>8*FP || r>4480*4480 || (r>16*16*FP*FP && !y) || (y<6*FP && wk_post(x,z,0))) {
+        if (a->wind) a->wind--;
+        if (y<0 || y>8*FP || a->perch>=WK_PERCH_T+20 || r>4480*4480 ||
+            (r>16*16*FP*FP && !y) || (y<6*FP && wk_post(x,z,0))) {
+            a->perch=0;
             wick_void(c); continue;
         }
         a->vx=x-a->x; a->vz=z-a->z;
