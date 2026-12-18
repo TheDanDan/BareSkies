@@ -22,14 +22,14 @@
 #define WK_GUST_GAP 4
 #define WK_GUST_SPEED 0.70f
 #define WK_GUST_TURN 0.0873f
-#define WK_GUST_TURN3 0.1222f
+#define WK_GUST_TURN3 0.1047f
 #define WK_GUST_HOME_T 20
 #define WK_GUST_LIFE 40
 #define WK_GUST_DMG 1
 #define WK_GUST_KB 2.5f
-#define WK_GUST_HIT 0.10f
+#define WK_GUST_HIT 0.15f
 #define WK_GUST_REC 12
-#define WK_MAX_CHARGES 10
+#define WK_MAX_CHARGES 5
 #define WK_SHOVE_TELL 8
 #define WK_SHOVE_CHAIN 4
 #define WK_SHOVE_R 2.5f

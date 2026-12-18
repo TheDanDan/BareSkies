@@ -35,14 +35,15 @@ typedef struct {
     uint8_t life, target;
 } wick_charge_t;
 static struct {
-    wick_player_t p[MAX_CONNS];
-    wick_charge_t shots[W_SHOTS];
-    struct { char name[17]; uint8_t soups; uint32_t ate; } crew[MAX_PLAYERS];
-    uint32_t rng, used[8], last_ring;
-    uint8_t dmg[100], bag[8], state, act, target, repeats, live, stairs, struck, bells;
+    uint8_t state, act, target, repeats, live, stairs, struck, bells;
     uint8_t rings, lit, falls, forced, lines, phase, n, steps;
     uint16_t time, join, wave;
     int x,z, gx,gz, dx,dz, cx,cz;
+    uint32_t rng, last_ring, used[8];
+    uint8_t bag[8], dmg[100];
+    wick_player_t p[MAX_CONNS];
+    wick_charge_t shots[W_SHOTS];
+    struct { char name[17]; uint8_t soups; uint32_t ate; } crew[MAX_PLAYERS];
 } wk;
 _Static_assert(sizeof wk <= 2048, "Wick RAM budget");
 static const int8_t wk_pad[4][2]={{0,-12},{12,0},{0,12},{-12,0}};
@@ -71,7 +72,7 @@ static int wk_local(int x,int y,int z) {
     int step=57-z, h=y-184-step;
     if (wk_abs(x)<=3 && step>=-2 && step<=42 && h>=-2 && h<=5) {
         if (wk_abs(x)<=1 && step>=0 && step<wk.steps && !h) return B_WHITE_WOOL;
-        if (wk.steps==40 && z==17 && y==223 && wk_abs(x)<=1) return B_WHITE_WOOL;
+        if (wk.steps==40 && z<=17 && z>=16 && y==223 && wk_abs(x)<=1) return B_WHITE_WOOL;
         if (z>=17) return B_AIR;
     }
     if (y<220 || y>234 || wk_abs(x)>20 || wk_abs(z)>20) return -1;
@@ -99,7 +100,7 @@ static bool wick_protected(int x,int y,int z) {
 static bool wk_section(int cx,int sy,int cz,uint16_t *out) {
     int dx=cx*16-wk.cx, dz=cz*16-wk.cz;
     if (sy<11 || sy>14 || dx>20 || dx<-35 || dz<-35 || dz>59) return false;
-    if (dz>16 || sy<13) {
+    if (dz>19 || sy<13) {
         if (dx>3 || dx<-18 || dz<0 || dz+15<236-16*sy || dz>246-16*sy) return false;
     }
     if (out) for (int z=0;z<16;z++) for (int x=0;x<16;x++) {
@@ -157,7 +158,7 @@ static void wk_spark(int x,int y,int z,int id) {
     wk_send();
 }
 static void wk_port(int c,int x,int y,int z) {
-    teleport(c,wk.cx+x+.5,y,wk.cz+z+.5,0,0);
+    teleport(c,wk.cx+x+.5,y,wk.cz+z+.5,180,0);
 }
 static void wk_land(int c,int pad) {
     wk_port(c,wk_pad[pad][0],224,wk_pad[pad][1]);
@@ -341,11 +342,11 @@ static void wk_charges(void) {
             int x=p->x-s->x,z=p->z-s->z,d=wk_len(x,z);
             if (!d) d=1;
             int u=s->vx,v=s->vz, h=wk_len(u,v), cross=u*z-v*x;
-            int turn=wk.phase==3?31:22;
+            int turn=wk.phase==3?(int)(WK_GUST_TURN3*FP+.5f):(int)(WK_GUST_TURN*FP+.5f);
             int speed=wk.phase==3?(int)(WK_GUST_SPEED*FP*1.15f):(int)(WK_GUST_SPEED*FP);
             int vy=(p->y+230-s->y)*h/d;
             s->vy=vy<-90?-90:wk_min(90,vy);
-            int flat=wk_len(speed,0)-s->vy*s->vy/(2*speed);
+            int flat=speed-s->vy*s->vy/(2*speed);
             if (u*x+v*z>0 && wk_abs(cross)<h*d*turn/256) { u=x; v=z; }
             else {
                 if (cross<0) turn=-turn;
@@ -360,7 +361,7 @@ static void wk_charges(void) {
             if (s->y<0 || wk_post(s->x,s->z,0) || wk_sq(s->x,s->z)>18*18*FP*FP) { s->life=0; break; }
             for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
                 p=&wk.p[c];
-                if (wk_abs(s->y-p->y-230)<282 && wk_sq(s->x-p->x,s->z-p->z)<103*103) {
+                if (wk_abs(s->y-p->y-230)<282 && wk_sq(s->x-p->x,s->z-p->z)<(int)((WK_GUST_HIT+.3f)*FP)*(int)((WK_GUST_HIT+.3f)*FP)) {
                     wk_hurt(c,WK_GUST_DMG,s->vx,s->vz,128);
                     s->life=0; break;
                 }
@@ -508,3 +509,252 @@ static void wk_fight(void) {
         }
     }
 }
+
+static void wk_question(void) {
+    static const char *const q[]={"is the fire in?","did somebody feed them?","are the roots holding?",
+        "is it dark enough?","you'll stay?"};
+    if (wk.rings<5) wk_cue(q[wk.rings]);
+    // Stable across retries, independent of the combat RNG.
+    unsigned r=g_world.seed;
+    wk.lit=r&3;
+    for (int i=0;i<wk.rings;i++) { r=r*1664525+1013904223; wk.lit=(wk.lit+1+r%3)&3; }
+    wk.time=0;
+}
+static void wk_finish(int c) {
+    g_game.story.asleep=1;
+    if (!persist_save()) { g_game.story.asleep=0; return; }
+    entity_remove(0);
+    entity_spawn(0,ENT_ALLAY,wk.cx*FP+wk.p[c].x,225*FP,wk.cz*FP+wk.p[c].z,1);
+    wb_text(pk(0x6b),"i've got you"); wk_send();
+    for (int j=0;j<MAX_CONNS;j++) wick_leave(j);
+    wk.state=W_EMPTY;
+    story_finish();
+}
+static void wk_song(void) {
+    entity_t *e=&entities[0];
+    wk.time++;
+    if (wk.state==W_SONG) {
+        if (!(s_tick%6)) wk_spark(wk_bx(wk.lit)*FP+128,702,wk_bz(wk.lit)*FP+128,19);
+        if (wk.rings<3) {
+            if (wk.time==134) {
+                for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
+                    wk.gx=wk.p[c].x; wk.gz=wk.p[c].z; break;
+                }
+                wk_cue("Gale - move!");
+            }
+            if (wk.time>=134 && !(wk.time%3)) wk_spark(wk.gx,256,wk.gz,23);
+            if (wk.time==160) {
+                for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
+                    wick_player_t *p=&wk.p[c];
+                    if (wk_sq(p->x-wk.gx,p->z-wk.gz)<9*FP*FP && wk_clear(0,0,p->x,p->z))
+                        wk_hurt(c,wk_min(4,s_conn[c].life.health-1),p->x,p->z,140);
+                }
+                wk.time=0;
+            }
+        } else if (wk.rings<5) {
+            int d=(wk_abs((wk.time%700)-350)-175)*20;
+            for (int i=0;i<2;i++) {
+                int x=i?d:0,z=i?0:d;
+                if (!(s_tick%4)) wk_spark(x,300,z,23);
+                for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c) && wk_sq(wk.p[c].x-x,wk.p[c].z-z)<384*384)
+                    player_velocity(c,i?0:30,0,i?30:0);
+            }
+        }
+    } else if (wk.state==W_ROLL) {
+        wk.z-=26;
+        if (wk.z<=-17*FP) { wk.state=W_FALL; wk.time=0; }
+    } else if (wk.state==W_FALL) {
+        e->y=225*FP-wk.time*FP/20;
+        if (wk.time==300) { wk.state=W_LIFT; wk.time=0; wk_cue("...please catch me..."); }
+    } else if (wk.state==W_LIFT) {
+        e->y+=96;
+        if (wk.time==40) {
+            wk.time=0;
+            if (++wk.falls==2) wk.state=W_WAIT;
+            else { wk.z=-15*FP; wk.state=W_ROLL; }
+        }
+    } else {
+        for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
+            wk.x=wk.p[c].x; wk.z=wk.p[c].z; e->y=225*FP;
+            if (s_conn[c].swung_at==s_tick) wk_finish(c);
+            break;
+        }
+    }
+}
+// Quarter-turn symmetry and a parabolic sine approximation, byte angles.
+static int wk_sin(int a) {
+    int v=a&127;
+    return (a&128?-1:1)*v*(128-v)/16;
+}
+static bool wk_catch(int c) {
+    conn_t *p=&s_conn[c];
+    int yaw=angle_byte(p->yaw), pitch=angle_byte(p->pitch);
+    int x=wk.cx*FP+wk.p[c].x,y=(int)(p->y*FP)+415,z=wk.cz*FP+wk.p[c].z;
+    entity_t *e=&entities[0];
+    int dx=e->x-x,dy=e->y+FP-y,dz=e->z-z;
+    int d=wk_len(wk_len(dx,dz),dy);
+    if (d>32*FP) return false;
+    int h=d*wk_sin(pitch+64)/FP;
+    dx+=h*wk_sin(yaw)/FP; dz-=h*wk_sin(yaw+64)/FP; dy+=d*wk_sin(pitch)/FP;
+    return wk_sq(dx,dz)+dy*dy<=4*FP*FP && combat_los(x,y,z,e->x,e->y+FP,e->z);
+}
+static bool wick_use(int c,int item,int x,int y,int z) {
+    conn_t *p=&s_conn[c];
+    if (!wk.steps || g_game.story.asleep || p->awaiting_tp) return false;
+    if (!wick_active(c)) {
+        if (item!=I_LOG || !p->sneaking || wk.steps<40 || p->y>=184) return false;
+        int r=g_world.islands[g_game.story.sanctuary].reach;
+        if (fabs(p->x-wk.cx)>r || fabs(p->z-wk.cz)>r) return false;
+        if (g_game.story.boss_phase) wk_port(c,0,224,18);
+        else wk_port(c,0,185,57);
+        return true;
+    }
+    if (!wk_ready(c)) return true;
+    if (wk.state==W_WAIT || ((wk.state==W_FALL || wk.state==W_LIFT) &&
+        (item==I_HOOK || item==I_LONG_HOOK) && wk_catch(c))) {
+        wk_finish(c);
+        return true;
+    }
+    if (wk.state!=W_SONG || y!=226 || x!=wk.cx+wk_bx(wk.lit) || z!=wk.cz+wk_bz(wk.lit)) return false;
+    int u=wk.p[c].x,v=wk.p[c].z;
+    int dx=(x-wk.cx)*FP+128,dz=(z-wk.cz)*FP+128;
+    if (wk.last_ring!=s_tick && wk_sq(dx-u,dz-v)<=9*FP*FP && !wk.p[c].y && wk_clear(u,v,dx,dz)) {
+        wk.last_ring=s_tick;
+        wk_sound(x,y,z,156,22+4*wk.rings);
+        wk.rings++;
+        wk_bar(2);
+        if (wk.rings==6) { wk.state=W_ROLL; wk.time=0; }
+        else wk_question();
+    }
+    return true;
+}
+static int wk_hp(int phase) {
+    static const uint8_t pct[]={0,100,(int)(WK_P2_FRAC*100+.5f),(int)(WK_P3_FRAC*100+.5f),0};
+    return entities[0].max_hp*pct[phase]/100;
+}
+static void wk_change(int phase) {
+    wk.state=W_CHANGE; wk.time=1; wk.phase=phase;
+    wk.rings=wk.wave=wk.struck=wk.bells=wk.falls=wk.forced=wk.repeats=0;
+    memset(wk.shots,0,sizeof wk.shots);
+    memset(wk.bag,0,sizeof wk.bag);
+    memset(wk.dmg,0,sizeof wk.dmg);
+    entities[0].hp=phase==4?1:wk_hp(phase);
+}
+static bool wick_hit(int c,int damage) {
+    if (!wk_ready(c) || wk.state<=W_CHANGE || damage<=0) return false;
+    if (wk.state==W_WAIT) { wk_finish(c); return false; }
+    if (wk.phase==4 || (wk_pending() && (wk.act==W_RAM || wk.act==W_SKY))) return false;
+    if (wk_bonus()) damage+=damage/2;
+    s_conn[c].active_at=s_tick;
+    wk.dmg[s_tick%100]+=wk_min(damage,120);
+    if ((int)entities[0].hp-damage<=wk_hp(wk.phase+1)) wk_change(wk.phase+1);
+    else { entities[0].hp-=damage; wk_bar(2); }
+    return true;
+}
+static void wk_checkpoint(void) {
+    int old=g_game.story.boss_phase;
+    if (old!=wk.phase) {
+        if (--wk.time) return;
+        g_game.story.boss_phase=wk.phase;
+        if (!persist_save()) { g_game.story.boss_phase=old; wk.time=100; wk_cue("Save failed. Retrying..."); return; }
+        wk.time=WK_TRANSITION;
+        for (int c=0;c<MAX_CONNS;c++) {
+            if (wick_active(c)) { wk_bar(1); pk_send(c); }
+            else if (s_conn[c].in_world && !s_conn[c].gamemode && s_conn[c].life.health && wk_member(c)>=0) {
+                wk.live|=1<<c;
+                wk_land(c,wk_member(c));
+            }
+        }
+        wk_bar(0);
+    }
+    wk.x-=wk.x/wk.time; wk.z-=wk.z/wk.time;
+    entities[0].y=224*FP+W_HOVER;
+    if (!--wk.time) {
+        if (wk.phase==4) {
+            wk.state=W_SONG; wk_question();
+            entities[0].y=225*FP;
+        } else { wk.state=W_IDLE; wk.time=1; }
+    }
+}
+static void wk_begin(void) {
+    wk.n=0;
+    for (int c=0;c<MAX_CONNS;c++) if (wick_active(c)) {
+        int i=wk.n++;
+        strcpy(wk.crew[i].name,s_conn[c].name);
+        wk.crew[i].soups=WK_SOUP_CREDITS; wk.crew[i].ate=s_tick-WK_SOUP_CD;
+        wk_land(c,i);
+    }
+    wk.x=wk.z=0;
+    entity_spawn(0,ENT_WICK,wk.cx*FP,224*FP+W_HOVER,wk.cz*FP,WK_HP_BASE+(wk.n-1)*WK_HP_PER);
+    int phase=g_game.story.boss_phase;
+    wk_change(phase?phase:1);
+    if (phase) { wk.time=WK_TRANSITION; wk_bar(0); }
+}
+static void wk_roster(void) {
+    unsigned stairs=0;
+    for (int c=0;c<MAX_CONNS;c++) {
+        conn_t *p=&s_conn[c];
+        if (!p->in_world || p->gamemode || !p->life.health) { wick_leave(c); continue; }
+        if (p->awaiting_tp) continue;
+        if (fabs(p->x-wk.cx)>21 || fabs(p->z-wk.cz)>60 || p->y<184 || p->y>240) {
+            if (wick_active(c)) wick_void(c);
+            continue;
+        }
+        int x=(int)(p->x*FP)-wk.cx*FP,z=(int)(p->z*FP)-wk.cz*FP,y=(int)(p->y*FP)-224*FP;
+        int r=wk_sq(x,z);
+        bool on=y>=0 && y<=8*FP && r<=16*16*FP*FP;
+        if (!wick_active(c)) {
+            if (wk_abs(x)<=2*FP && z>=16*FP && z<=59*FP) stairs|=1<<c;
+            if (!on) continue;
+            if (wk.state>W_JOIN) { wk_port(c,0,224,18); continue; }
+            wk.live|=1<<c;
+            system_chat(c,"No building. Falls hurt. Death sits out a phase. Sneak on north amethyst 3s to retreat.");
+        }
+        wick_player_t *a=&wk.p[c];
+        if (a->shield) a->shield--;
+        if (a->hook) a->hook--;
+        if (y<0 || y>8*FP || r>4480*4480 || (r>16*16*FP*FP && !y) || (y<6*FP && wk_post(x,z,0))) {
+            wick_void(c); continue;
+        }
+        a->vx=x-a->x; a->vz=z-a->z;
+        a->x=x; a->z=z; a->y=y;
+        if (!p->sneaking || wk_sq(x,z+12*FP)>4*FP*FP || y) a->retreat=0;
+        else if (++a->retreat>=60) { wick_leave(c); wk_port(c,0,224,18); }
+    }
+    if (!wk.live) {
+        if (wk.state>W_JOIN) entity_remove(0);
+        wk.state=W_EMPTY; wk.phase=0;
+    } else if (wk.state==W_EMPTY) {
+        wk.state=W_JOIN; wk.join=0; wk.stairs=stairs;
+    } else if (wk.state==W_JOIN && (++wk.join>=300 || (wk.join>=60 && !(wk.stairs&~wk.live)))) wk_begin();
+}
+static void wick_tick(void) {
+    if (g_game.story.boilers!=7) return;
+    if (g_game.story.ended) {
+        if (wk.steps) { wk.steps=0; world_layers[LAYER_WICK]=(world_layer_t){0}; game_refresh(); }
+        return;
+    }
+    if (g_game.story.asleep) return;
+    if (!wk.steps) {
+        wk_open(); game_refresh();
+        system_chat(-1,"Cloud steps! Sneak-use your Log on the sanctuary to climb.");
+    }
+    if (wk.steps<40) {
+        if (wk.steps && s_tick%3) return;
+        int i=wk.steps++;
+        for (int j=-1;j<=1;j++) block_update_all(wk.cx+j,184+i,wk.cz+57-i,B_WHITE_WOOL);
+        wk_sound(wk.cx,184+i,wk.cz+57-i,1054,18+i);
+        if (wk.steps==40) for (int j=-1;j<=1;j++) for (int z=16;z<=17;z++) block_update_all(wk.cx+j,223,wk.cz+z,B_WHITE_WOOL);
+        return;
+    }
+    wk_roster();
+    if (wk.state<=W_JOIN) return;
+    wk.dmg[(s_tick+1)%100]=0;
+    if (wk.state==W_CHANGE) wk_checkpoint();
+    else if (wk.state>=W_SONG) wk_song();
+    else wk_fight();
+    if (wk.state!=W_EMPTY) { entities[0].x=wk.cx*FP+wk.x; entities[0].z=wk.cz*FP+wk.z; }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
