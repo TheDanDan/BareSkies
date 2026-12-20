@@ -222,6 +222,96 @@ static void wk_aim(wick_player_t *p) {
     int x=p->x-wk.x,z=p->z-wk.z,d=wk_len(x,z);
     wk.dx=d ? x*FP/d : FP; wk.dz=d ? z*FP/d : 0;
 }
+// ---------------- tells ----------------
+// Everything a player reads a move by: pose, body motion, one sound per move
+// and glowing floor markers. Red marks where it will hurt, for exactly as long
+// as the tell lasts; blue is armor, violet is the pull, gold is an opening.
+enum { WK_RED=0xff2a1a, WK_BLUE=0x3a7bff, WK_CYAN=0x8ff4ff, WK_VIOLET=0xb04bff, WK_GOLD=0xffc823 };
+enum { WK_LOW=30 };
+// count glowing motes gliding from (x,y,z) to (u,v,w), gone after ticks.
+static void wk_trail(int x,int y,int z,int u,int v,int w_,float spread,int count,int color,int ticks) {
+    wbuf_t *w=pk(0x29);
+    wb_u16(w,257);
+    wb_f64(w,wk.cx+x/256.f); wb_f64(w,W_FLOOR+y/256.f); wb_f64(w,wk.cz+z/256.f);
+    wb_f32(w,spread); wb_f32(w,spread); wb_f32(w,spread); wb_f32(w,0);
+    wb_i32(w,count); wb_u8(w,48);
+    wb_f64(w,wk.cx+u/256.f); wb_f64(w,W_FLOOR+v/256.f); wb_f64(w,wk.cz+w_/256.f);
+    wb_i32(w,color); wb_varint(w,ticks>0?ticks:1);
+    wk_send();
+}
+// n motes on a circle around Wick, sliding from radius r to radius q.
+static void wk_circle(int r,int q,int n,int color,int ticks) {
+    for (int i=0;i<n;i++) {
+        int a=i*256/n, s=mob_sin(a), c=mob_sin(a+64);
+        wk_trail(wk.x+r*s/FP,WK_LOW,wk.z+r*c/FP,wk.x+q*s/FP,WK_LOW,wk.z+q*c/FP,0,1,color,ticks);
+    }
+}
+// Both long edges of a lane from (x,z) along the unit vector (u,v).
+static void wk_lane(int x,int z,int u,int v,int from,int to,int gap,int half,int ticks) {
+    for (int k=from;k<=to;k+=gap) for (int s=-1;s<=1;s+=2) {
+        int a=x+k*u/FP-s*half*v/FP, b=z+k*v/FP+s*half*u/FP;
+        wk_trail(a,WK_LOW,b,a,WK_LOW,b,0,1,WK_RED,ticks);
+    }
+}
+// Pinwheel arm position at step k of a beat; arms strike at k = 0.
+static void wk_arm(int k,int beat,int *u,int *v) {
+    int a=wk.dx-wk.dz, b=wk.dx+wk.dz;
+    int x=a*(beat-k)-b*k, z=b*(beat-k)+a*k, d=wk_len(x,z);
+    if (!d) d=1;
+    *u=x*FP/d; *v=z*FP/d;
+}
+static void wk_arms(int k,int to,int beat,int ticks) {
+    int a,b,u,v;
+    wk_arm(k,beat,&a,&b); wk_arm(to,beat,&u,&v);
+    for (int j=0;j<4;j++) {
+        for (int r=2;r<=5;r++) wk_trail(wk.x+r*a,96,wk.z+r*b,wk.x+r*u,96,wk.z+r*v,0.06f,2,WK_RED,ticks);
+        int t=a; a=-b; b=t;
+        t=u; u=-v; v=t;
+    }
+}
+static void wk_noise(int id,int pitch) { wk_sound(wk.cx+wk.x/FP,226,wk.cz+wk.z/FP,id,pitch); }
+static void wk_pose(int pose,bool armored) {
+    entities[0].flags=(uint8_t)((entities[0].flags&~(EF_POSE|EF_GLOW)) | pose<<4 | (armored?EF_GLOW:0));
+}
+static void wk_tell(int a) {
+    static const uint8_t pose[]={POSE_INHALE,POSE_INHALE,POSE_SHOOT,POSE_INHALE,POSE_SLIDE,POSE_INHALE,POSE_LONG_JUMP,POSE_SHOOT};
+    // breeze inhale, low drum, pling, breeze whirl, ravager roar, evoker summon, breeze jump, didgeridoo
+    static const uint16_t sound[]={189,1051,1059,198,1226,532,193,1064};
+    static const uint8_t pitch[]={40,20,48,32,36,44,24,40};
+    int t=wk.time, body=entities[0].y-W_FLOOR*FP+500;
+    wk_pose(pose[a],a==W_RAM || a==W_SKY);
+    wk_noise(sound[a],pitch[a]);
+    switch (a) {
+    case W_GUST: wk_trail(wk.x,body,wk.z,wk.x,body,wk.z,1.3f,50,WK_CYAN,t); break;
+    case W_SHOVE: wk_circle(717,717,18,WK_RED,t); wk_circle(0,717,9,WK_RED,t); break;
+    case W_LINE:
+        for (int j=0;j<MAX_CONNS;j++) if (wk.lines>>j&1) {
+            wick_player_t *p=&wk.p[j];
+            wk_lane(p->lx,p->lz,p->ux,p->uz,-4*FP,4*FP,wk.lines&(wk.lines-1)?2*FP:FP,269,t);
+        }
+        break;
+    case W_RING: wk_circle(691,691,12,WK_RED,t); wk_circle(1613,1613,22,WK_RED,t); wk_circle(691,1613,10,WK_RED,t); break;
+    case W_RAM: wk_trail(wk.x,200,wk.z,wk.x,200,wk.z,1,40,WK_BLUE,t); break;
+    case W_PULL: wk_circle(8*FP,FP,20,WK_VIOLET,t); break;
+    case W_SKY: wk_trail(wk.x,300,wk.z,wk.x,900,wk.z,0.8f,40,WK_BLUE,t); wk_circle(6*FP,6*FP,20,WK_RED,t); break;
+    case W_PIN: wk_arms(0,0,WK_PIN_BEAT,t); break;
+    }
+}
+// Body language while a move runs. Height only: x and z decide hits.
+static void wk_motion(void) {
+    entity_t *e=&entities[0];
+    bool live=wk_pending();
+    int want=W_HOVER;
+    if (live && (wk.act==W_RING || wk.act==W_PIN)) { e->yaw+=36; return; }
+    if (live && wk.act==W_RAM) { e->yaw=mob_yaw(wk.dx,wk.dz); return; }
+    if (wk_ready(wk.target)) e->yaw=mob_yaw(wk.p[wk.target].x-wk.x,wk.p[wk.target].z-wk.z);
+    if (!live || wk.act==W_SKY) return;
+    if (wk.act==W_GUST) want+=192;
+    if (wk.act==W_SHOVE || wk.act==W_PULL) want=96;
+    int y=W_FLOOR*FP+want-e->y;
+    e->y+=y>64?64:y<-64?-64:y;
+}
+
 static int wk_dot(const int8_t *w,const uint8_t *x) {
     int s=0;
     for (int i=0;i<8;i++) s+=w[i]*x[i];
@@ -252,9 +342,10 @@ static void wk_glide(void) {
 static void wk_start(int a,int c,bool chain) {
     static const uint8_t tell[]={WK_GUST_TELL,WK_SHOVE_TELL,WK_LINE_TELL,WK_RING_TELL,
         WK_RAM_TELL,WK_UND_TELL,WK_SKY_TELL,WK_PIN_TELL};
-    static const char *const names[]={"Gust Burst - weave","Shove - back up","Pressure Line - sidestep",
-        "Gale Ring - inside 3 or beyond 6","Keel Ram - armored! Dodge","Undertow - run",
-        "Skyfall - armored! Jump the ring","Pinwheel - jump on the beat"};
+    static const char *const names[]={"\u00a7b\u00a7lGUST BURST\u00a7r - weave","\u00a7c\u00a7lSHOVE\u00a7r - back up",
+        "\u00a7c\u00a7lPRESSURE LINE\u00a7r - sidestep","\u00a7c\u00a7lGALE RING\u00a7r - get close or far out",
+        "\u00a79\u00a7lKEEL RAM\u00a7r - armored, dodge sideways","\u00a7d\u00a7lUNDERTOW\u00a7r - run",
+        "\u00a79\u00a7lSKYFALL\u00a7r - armored, jump the ring","\u00a7c\u00a7lPINWHEEL\u00a7r - stand between the arms"};
     int t=chain?WK_SHOVE_CHAIN:tell[a];
     wk.state=W_TELL; wk.act=a; wk.time=wk.phase==3?(t*WK_P3_TELL+50)/100:t;
     wk.repeats=c==wk.target ? wk_min(2,wk.repeats+1) : 1;
@@ -266,11 +357,10 @@ static void wk_start(int a,int c,bool chain) {
         p->lx=p->x; p->lz=p->z; p->ux=wk.dx; p->uz=wk.dz;
         wk.lines|=1<<j;
         if (a==W_SHOVE) p->hug=0;
-        if (a==W_LINE) for (int k=-4;k<=4;k+=2) wk_spark(p->x+k*wk.dx,48,p->z+k*wk.dz,19);
     }
     wk_aim(&wk.p[c]);
     wk_cue(names[a]);
-    wk_sound(wk.cx+wk.x/FP,226,wk.cz+wk.z/FP,1054,18+a*4);
+    wk_tell(a);
 }
 static bool wk_bonus(void) {
     return wk.state==W_REST && (wk.act==W_RAM || wk.act==W_SKY || wk.act==W_PIN);
@@ -327,6 +417,8 @@ static void wk_fire(int idx) {
         (wk.dz*m+wk.dx*f)/128,WK_GUST_LIFE,c};
     for (int i=0;i<MAX_CONNS;i++) { c=(c+1)%MAX_CONNS; if (wk_ready(c)) break; }
     wk.next_shot=c;
+    wk_pose(POSE_SHOOT,false);
+    wk_noise(192,32);
 }
 static void wk_charges(void) {
     for (int i=0;i<W_SHOTS;i++) {
@@ -367,7 +459,8 @@ static void wk_charges(void) {
                 }
             }
         }
-        if (s->life && (--s->life&1)) wk_spark(s->x,s->y,s->z,24);
+        if (s->life && !(--s->life&1))
+            wk_trail(s->x,s->y,s->z,s->x+2*s->vx,s->y+2*s->vy,s->z+2*s->vz,0.14f,9,WK_CYAN,3);
     }
 }
 
@@ -381,7 +474,12 @@ static void wk_rest(int len) {
         }
     }
     wk.state=W_REST; wk.time=len;
-    if (wk_bonus()) wk_cue("Opening! 1.5x");
+    wk_pose(POSE_STAND,false);
+    if (wk_bonus()) {
+        wk_cue("\u00a76\u00a7lOPENING!\u00a7r Hit now for 1.5x");
+        wk_noise(1225,32);
+        wk_trail(wk.x,300,wk.z,wk.x,300,wk.z,0.9f,40,WK_GOLD,len);
+    }
 }
 static void wk_cast(void) {
     static const uint8_t damage[]={0,WK_SHOVE_DMG,WK_LINE_DMG,WK_RING_DMG,WK_RAM_DMG,0,WK_SKY_DMG,WK_PIN_DMG};
@@ -399,22 +497,18 @@ static void wk_cast(void) {
     if (a==W_PIN) {
         // Four arms turn a quarter revolution per beat, starting 45 degrees
         // off aim. At impact the same two diagonals are dangerous each time.
-        int k=(t+1)%beat;
-        if (!(k&1)) {
-            int u=wk.dx-wk.dz, v=wk.dx+wk.dz;
-            int x=2*(u*(beat-k)-v*k)/beat, z=2*(v*(beat-k)+u*k)/beat;
-            for (int j=0;j<4;j++) {
-                wk_spark(wk.x+x,96,wk.z+z,24);
-                int old=x; x=-z; z=old;
-            }
-        }
+        int k=(t+1)%beat, half=beat/2;
+        if (!t) wk_arms(0,half,beat,half);
+        else if (k==half) wk_arms(half,beat,beat,beat-half);
+        else if (!k && t+1<beat*WK_PIN_BEATS) wk_arms(0,half,beat,half);
         if (k) return;
         wk.struck=0;
         wk_sound(wk.cx,225,wk.cz,1054,32);
     }
     if (a==W_SKY) {
-        wk.wave+=fast?171:(int)(WK_SKY_GROW*FP);
-        for (int i=0;i<4;i++) wk_spark(wk.x+wk_pad[i][0]*wk.wave/12,32,wk.z+wk_pad[i][1]*wk.wave/12,24);
+        int grow=fast?171:(int)(WK_SKY_GROW*FP);
+        if (wk.wave==1) wk_circle(0,6*FP,32,WK_RED,6*FP/grow);
+        wk.wave+=grow;
     }
     if (a==W_RAM) {
         int x=wk.x+step*wk.dx/FP,z=wk.z+step*wk.dz/FP;
@@ -480,11 +574,22 @@ static void wk_fight(void) {
         if (wk.act==W_RAM) {
             e->y=224*FP+128;
             if (wk_ready(wk.target)) wk_aim(&wk.p[wk.target]);
+            // The lane swings with the target, then locks for the charge.
+            if (wk.time==1) wk_lane(wk.x,wk.z,wk.dx,wk.dz,FP,10*FP,FP,269,
+                10*FP/(int)(WK_RAM_SPEED*FP*(wk.phase==3?1.3f:1.f)));
+            else if (wk.time%3==1) wk_lane(wk.x,wk.z,wk.dx,wk.dz,FP,9*FP,2*FP,269,3);
         } else if (wk.act==W_SKY) e->y=wk_min(229*FP,e->y+128);
         if (!--wk.time) {
             wk.state=W_CAST;
-            if (wk.act==W_SKY) { e->y=224*FP; wk.wave=1; wk_rest(WK_SKY_STUN); }
-            else if (wk.act==W_SHOVE || wk.act==W_LINE || wk.act==W_RING) wk_cast();
+            if (wk.act==W_SKY) { e->y=224*FP; wk.wave=1; wk_rest(WK_SKY_STUN); wk_noise(843,28); }
+            else if (wk.act==W_SHOVE || wk.act==W_LINE || wk.act==W_RING) {
+                // gust burst, fangs snap, wind charge burst
+                wk_noise(wk.act==W_SHOVE?199:wk.act==W_LINE?529:1612,32);
+                if (wk.act!=W_LINE) wk_spark(wk.x,64,wk.z,wk.act==W_RING?25:26);
+                else for (int c=0;c<MAX_CONNS;c++) if (wk.lines>>c&1)
+                    for (int k=-3;k<=3;k+=2) wk_spark(wk.p[c].lx+k*wk.p[c].ux,128,wk.p[c].lz+k*wk.p[c].uz,23);
+                wk_cast();
+            }
         }
     } else if (wk.state==W_CAST) {
         wk_cast();
@@ -507,6 +612,7 @@ static void wk_fight(void) {
             }
         }
     }
+    wk_motion();
     for (int c=0;c<MAX_CONNS;c++) if (wk_ready(c)) {
         wick_player_t *p=&wk.p[c];
         if (!wk_bonus() && wk_sq(p->x-wk.x,p->z-wk.z)<9*FP*FP) p->hug=wk_min(p->hug+1,255);
@@ -651,6 +757,7 @@ static void wk_change(int phase) {
     memset(wk.bag,0,sizeof wk.bag);
     memset(wk.dmg,0,sizeof wk.dmg);
     entities[0].hp=phase==4?1:wk_hp(phase);
+    wk_pose(POSE_STAND,false);
 }
 static bool wick_hit(int c,int damage) {
     if (!wk_ready(c) || wk.state<=W_CHANGE || damage<=0) return false;
