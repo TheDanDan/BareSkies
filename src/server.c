@@ -792,6 +792,9 @@ static void use_block(int c, int hand, int face, int x, int y, int z) {
 }
 
 // ---------------- commands ----------------
+#ifdef BARESKIES_TEST_COMMANDS
+static void fight_test(int c, const char *arg);
+#endif
 static void handle_command(int c, const char *cmd) {
     static char buf[160];
 #ifdef BARESKIES_TEST_COMMANDS
@@ -799,6 +802,10 @@ static void handle_command(int c, const char *cmd) {
     if (!strcmp(cmd, "perf reset")) {
         memset(&perf, 0, sizeof perf);
         system_chat(c, "Tick counters cleared");
+        return;
+    }
+    if (!strcmp(cmd, "fight") || !strncmp(cmd, "fight ", 6)) {
+        fight_test(c, cmd[5] ? cmd + 6 : "");
         return;
     }
     if (!strcmp(cmd, "perf mobs")) {
@@ -1409,6 +1416,9 @@ static void game_refresh(void) {
 #include "storage.inc"
 #include "smelting.inc"
 #include "records.inc"
+#ifdef BARESKIES_TEST_COMMANDS
+#include "fight_test.inc"
+#endif
 
 void server_init(void) {
     memset(world_layers, 0, sizeof world_layers);
