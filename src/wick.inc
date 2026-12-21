@@ -224,9 +224,10 @@ static void wk_aim(wick_player_t *p) {
 }
 // ---------------- tells ----------------
 // Everything a player reads a move by: pose, body motion, one sound per move
-// and glowing floor markers. Red marks where it will hurt, for exactly as long
-// as the tell lasts; blue is armor, violet is the pull, gold is an opening.
-enum { WK_RED=0xff2a1a, WK_BLUE=0x3a7bff, WK_CYAN=0x8ff4ff, WK_VIOLET=0xb04bff, WK_GOLD=0xffc823 };
+// and glowing floor markers, kept to the arena's white, blue and cyan. White
+// marks where it will hurt, for exactly as long as the tell lasts; deep blue
+// is armor, sky blue the pull, cyan wind, and pale ice an opening.
+enum { WK_HURT=0xffffff, WK_ARMOR=0x2f5bff, WK_WIND=0x5ff6ff, WK_PULL=0x4aa8ff, WK_OPEN=0xb8e6ff };
 enum { WK_LOW=30 };
 // count glowing motes gliding from (x,y,z) to (u,v,w), gone after ticks.
 static void wk_trail(int x,int y,int z,int u,int v,int w_,float spread,int count,int color,int ticks) {
@@ -250,7 +251,7 @@ static void wk_circle(int r,int q,int n,int color,int ticks) {
 static void wk_lane(int x,int z,int u,int v,int from,int to,int gap,int half,int ticks) {
     for (int k=from;k<=to;k+=gap) for (int s=-1;s<=1;s+=2) {
         int a=x+k*u/FP-s*half*v/FP, b=z+k*v/FP+s*half*u/FP;
-        wk_trail(a,WK_LOW,b,a,WK_LOW,b,0,1,WK_RED,ticks);
+        wk_trail(a,WK_LOW,b,a,WK_LOW,b,0,1,WK_HURT,ticks);
     }
 }
 // Pinwheel arm position at step k of a beat; arms strike at k = 0.
@@ -264,7 +265,7 @@ static void wk_arms(int k,int to,int beat,int ticks) {
     int a,b,u,v;
     wk_arm(k,beat,&a,&b); wk_arm(to,beat,&u,&v);
     for (int j=0;j<4;j++) {
-        for (int r=2;r<=5;r++) wk_trail(wk.x+r*a,96,wk.z+r*b,wk.x+r*u,96,wk.z+r*v,0.06f,2,WK_RED,ticks);
+        for (int r=2;r<=5;r++) wk_trail(wk.x+r*a,96,wk.z+r*b,wk.x+r*u,96,wk.z+r*v,0.06f,2,WK_HURT,ticks);
         int t=a; a=-b; b=t;
         t=u; u=-v; v=t;
     }
@@ -282,18 +283,18 @@ static void wk_tell(int a) {
     wk_pose(pose[a],a==W_RAM || a==W_SKY);
     wk_noise(sound[a],pitch[a]);
     switch (a) {
-    case W_GUST: wk_trail(wk.x,body,wk.z,wk.x,body,wk.z,1.3f,50,WK_CYAN,t); break;
-    case W_SHOVE: wk_circle(717,717,18,WK_RED,t); wk_circle(0,717,9,WK_RED,t); break;
+    case W_GUST: wk_trail(wk.x,body,wk.z,wk.x,body,wk.z,1.3f,50,WK_WIND,t); break;
+    case W_SHOVE: wk_circle(717,717,18,WK_HURT,t); wk_circle(0,717,9,WK_HURT,t); break;
     case W_LINE:
         for (int j=0;j<MAX_CONNS;j++) if (wk.lines>>j&1) {
             wick_player_t *p=&wk.p[j];
             wk_lane(p->lx,p->lz,p->ux,p->uz,-4*FP,4*FP,wk.lines&(wk.lines-1)?2*FP:FP,269,t);
         }
         break;
-    case W_RING: wk_circle(691,691,12,WK_RED,t); wk_circle(1613,1613,22,WK_RED,t); wk_circle(691,1613,10,WK_RED,t); break;
-    case W_RAM: wk_trail(wk.x,200,wk.z,wk.x,200,wk.z,1,40,WK_BLUE,t); break;
-    case W_PULL: wk_circle(8*FP,FP,20,WK_VIOLET,t); break;
-    case W_SKY: wk_trail(wk.x,300,wk.z,wk.x,900,wk.z,0.8f,40,WK_BLUE,t); wk_circle(6*FP,6*FP,20,WK_RED,t); break;
+    case W_RING: wk_circle(691,691,12,WK_HURT,t); wk_circle(1613,1613,22,WK_HURT,t); wk_circle(691,1613,10,WK_HURT,t); break;
+    case W_RAM: wk_trail(wk.x,200,wk.z,wk.x,200,wk.z,1,40,WK_ARMOR,t); break;
+    case W_PULL: wk_circle(8*FP,FP,20,WK_PULL,t); break;
+    case W_SKY: wk_trail(wk.x,300,wk.z,wk.x,900,wk.z,0.8f,40,WK_ARMOR,t); wk_circle(6*FP,6*FP,20,WK_HURT,t); break;
     case W_PIN: wk_arms(0,0,WK_PIN_BEAT,t); break;
     }
 }
@@ -342,10 +343,10 @@ static void wk_glide(void) {
 static void wk_start(int a,int c,bool chain) {
     static const uint8_t tell[]={WK_GUST_TELL,WK_SHOVE_TELL,WK_LINE_TELL,WK_RING_TELL,
         WK_RAM_TELL,WK_UND_TELL,WK_SKY_TELL,WK_PIN_TELL};
-    static const char *const names[]={"\u00a7b\u00a7lGUST BURST\u00a7r - weave","\u00a7c\u00a7lSHOVE\u00a7r - back up",
-        "\u00a7c\u00a7lPRESSURE LINE\u00a7r - sidestep","\u00a7c\u00a7lGALE RING\u00a7r - get close or far out",
-        "\u00a79\u00a7lKEEL RAM\u00a7r - armored, dodge sideways","\u00a7d\u00a7lUNDERTOW\u00a7r - run",
-        "\u00a79\u00a7lSKYFALL\u00a7r - armored, jump the ring","\u00a7c\u00a7lPINWHEEL\u00a7r - stand between the arms"};
+    static const char *const names[]={"\u00a7b\u00a7lGUST BURST\u00a7r - weave","\u00a7f\u00a7lSHOVE\u00a7r - back up",
+        "\u00a7f\u00a7lPRESSURE LINE\u00a7r - sidestep","\u00a7f\u00a7lGALE RING\u00a7r - get close or far out",
+        "\u00a79\u00a7lKEEL RAM\u00a7r - armored, dodge sideways","\u00a73\u00a7lUNDERTOW\u00a7r - run",
+        "\u00a79\u00a7lSKYFALL\u00a7r - armored, jump the ring","\u00a7f\u00a7lPINWHEEL\u00a7r - stand between the arms"};
     int t=chain?WK_SHOVE_CHAIN:tell[a];
     wk.state=W_TELL; wk.act=a; wk.time=wk.phase==3?(t*WK_P3_TELL+50)/100:t;
     wk.repeats=c==wk.target ? wk_min(2,wk.repeats+1) : 1;
@@ -460,7 +461,7 @@ static void wk_charges(void) {
             }
         }
         if (s->life && !(--s->life&1))
-            wk_trail(s->x,s->y,s->z,s->x+2*s->vx,s->y+2*s->vy,s->z+2*s->vz,0.14f,9,WK_CYAN,3);
+            wk_trail(s->x,s->y,s->z,s->x+2*s->vx,s->y+2*s->vy,s->z+2*s->vz,0.14f,9,WK_WIND,3);
     }
 }
 
@@ -476,9 +477,9 @@ static void wk_rest(int len) {
     wk.state=W_REST; wk.time=len;
     wk_pose(POSE_STAND,false);
     if (wk_bonus()) {
-        wk_cue("\u00a76\u00a7lOPENING!\u00a7r Hit now for 1.5x");
+        wk_cue("\u00a7b\u00a7lOPENING!\u00a7r Hit now for 1.5x");
         wk_noise(1225,32);
-        wk_trail(wk.x,300,wk.z,wk.x,300,wk.z,0.9f,40,WK_GOLD,len);
+        wk_trail(wk.x,300,wk.z,wk.x,300,wk.z,0.9f,40,WK_OPEN,len);
     }
 }
 static void wk_cast(void) {
@@ -507,7 +508,7 @@ static void wk_cast(void) {
     }
     if (a==W_SKY) {
         int grow=fast?171:(int)(WK_SKY_GROW*FP);
-        if (wk.wave==1) wk_circle(0,6*FP,32,WK_RED,6*FP/grow);
+        if (wk.wave==1) wk_circle(0,6*FP,32,WK_HURT,6*FP/grow);
         wk.wave+=grow;
     }
     if (a==W_RAM) {
